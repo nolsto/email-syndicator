@@ -561,6 +561,37 @@ def test_notmuch_prune_removes_feed_for_deleted_folder(
 
 
 @requires_notmuch
+def test_notmuch_split_database_syncs_and_prunes_with_maildir_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    root = make_mailbox(tmp_path)
+    database = tmp_path / "xapian"
+    make_notmuch_db(root, database)
+    config = Config(
+        engine="notmuch",
+        base_url="http://feeds.example.com",
+        output_path=tmp_path / "out",
+        notmuch_database=database,
+        maildir_root=root,
+    )
+    pin_clock(monkeypatch, T0)
+    assert sync_module.run_sync(config) == 3
+
+    shutil.rmtree(root / "Archive" / "2024")
+    subprocess.run(
+        ["notmuch", "new"],
+        env={**os.environ, "NOTMUCH_CONFIG": str(root.parent / "nm-index.cfg")},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert prune_module.run_prune(config) == ["archive/2024"]
+    assert not (feeds_dir(tmp_path) / "archive").exists()
+    assert (feeds_dir(tmp_path) / "inbox").is_dir()
+    assert (feeds_dir(tmp_path) / "lists").is_dir()
+
+
+@requires_notmuch
 def test_notmuch_engine_runs_the_same_pipeline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -737,12 +768,13 @@ def test_notmuch_engine_honors_folder_manifests(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     root = make_mailbox(tmp_path)
-    make_notmuch_db(root)
+    database = tmp_path / "xapian"
+    make_notmuch_db(root, database)
     config = Config(
         engine="notmuch",
         base_url="http://feeds.example.com",
         output_path=tmp_path / "out",
-        notmuch_database=root,
+        notmuch_database=database,
         maildir_root=root,
     )
     (root / "INBOX" / "feed.toml").write_text('[feed]\ncategory = "maildir"\n')

@@ -114,14 +114,16 @@ def make_corpus(root: Path) -> dict[str, list[Path]]:
     }
 
 
-def make_notmuch_db(root: Path) -> None:
+def make_notmuch_db(root: Path, database: Path | None = None) -> None:
     """Index the corpus with a real notmuch database (the user's `new` step).
 
     Test setup only -- production sync never calls ``notmuch new``.
     """
+    database = database or root
+    database.mkdir(parents=True, exist_ok=True)
     cfg = root.parent / "nm-index.cfg"
     cfg.write_text(
-        f"[database]\npath={root.resolve()}\n\n"
+        f"[database]\npath={database.resolve()}\nmail_root={root.resolve()}\n\n"
         "[user]\nname=Probe\nprimary_email=p@example.com\n"
     )
     subprocess.run(

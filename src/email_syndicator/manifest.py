@@ -4,8 +4,8 @@ A manifest amends one feed's rendering (entry limit, extra links,
 categories, icon/logo, body-type preference). Files named icon.png /
 logo.png in the same directory are picked up automatically; an explicit
 manifest key wins over the file. Both engines address feeds by
-Maildir-relative folder, so the manifest works for either; a notmuch
-setup without a maildir_root simply has none.
+Maildir-relative folder, so the manifest works for either; with notmuch, a
+manifest requires maildir_root to be configured.
 
 Invalid manifests fail the sync loudly (ManifestError is a ConfigError,
 which the CLI reports as a one-line error and exit 2): a silently

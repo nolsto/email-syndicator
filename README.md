@@ -53,8 +53,8 @@ Engine-specific keys:
 
 | Key | Description |
 | --- | --- |
-| `maildir_root` | Maildir root; required for `engine = "maildir"` |
-| `notmuch_database` | notmuch database directory; required for `engine = "notmuch"` |
+| `maildir_root` | Maildir root; required for `engine = "maildir"`, optional for `engine = "notmuch"` (defaults to `notmuch_database`) |
+| `notmuch_database` | notmuch database directory (`database.path`); required for `engine = "notmuch"` |
 
 Optional keys:
 
@@ -89,17 +89,29 @@ TOML values.
 engine = "notmuch"
 base_url = "http://127.0.0.1:8467"
 output_path = "/var/lib/email-syndicator"
-notmuch_database = "/home/me/Mail"
+maildir_root = "/home/me/Mail"
+notmuch_database = "/home/me/.cache/notmuch"
 ```
+
+`notmuch_database` is notmuch's `database.path`; `maildir_root` is its
+`mail_root`. The two may be the same directory (the traditional layout) or
+separate (a split layout). When `maildir_root` is omitted for the notmuch
+engine, it defaults to `notmuch_database`.
 
 The notmuch engine queries the existing index; it never runs `notmuch new`.
 Run `notmuch new` yourself after delivering mail. To synchronize automatically,
-install the example `post-new` hook:
+install the example `post-new` hook in notmuch's hook directory
+(`notmuch config get database.hook_dir`):
 
 ```sh
-cp examples/post-new <database.path>/.notmuch/hooks/post-new
-chmod +x <database.path>/.notmuch/hooks/post-new
+HOOK_DIR=$(notmuch config get database.hook_dir)
+cp examples/post-new "$HOOK_DIR/post-new"
+chmod +x "$HOOK_DIR/post-new"
 ```
+
+For a split database/mail-root layout, notmuch's default hook directory is
+`<database.path>/hooks`; for the traditional layout it is
+`<database.path>/.notmuch/hooks`.
 
 Edit the hook's fallback config path or set `EMAIL_SYNDICATOR_CONFIG` to an
 absolute path. The hook runs `email-syndicator -c "$CONFIG" sync --quiet`.
@@ -206,8 +218,8 @@ applies when messages are extracted, so changing it affects newly extracted
 entries; entries already in the feed keep their recorded body. Invalid
 manifests fail `sync` with a configuration error rather than being ignored.
 
-With the notmuch engine, set `maildir_root` as well if you want per-folder
-manifests to be read.
+With the notmuch engine, set `maildir_root` if the mail tree differs from the
+notmuch database path, and to enable per-folder manifests.
 
 ## Feed behavior
 

@@ -49,12 +49,26 @@ def test_full_maildir_config(tmp_path: Path, dirs):
 
 
 def test_notmuch_config_needs_no_maildir_root(tmp_path: Path, dirs):
-    # The design change: notmuch paths come back db-relative from the search,
-    # so the maildir root is not needed to locate folders or per-feed config.
+    # When maildir_root is omitted it defaults to the notmuch database path in
+    # the engine, preserving setups where the index lives in the Maildir root.
     cfg = load_config(write_cfg(tmp_path, VALID_NOTMUCH.format(**dirs)))
     assert cfg.engine == "notmuch"
     assert cfg.maildir_root is None
     assert cfg.notmuch_database == Path(dirs["root"]).resolve()
+
+
+def test_notmuch_config_accepts_separate_maildir_root_and_database(
+    tmp_path: Path, dirs
+):
+    database = tmp_path / "xapian"
+    database.mkdir()
+    body = VALID_NOTMUCH.format(**dirs).replace(
+        f'notmuch_database = "{dirs["root"]}"',
+        f'notmuch_database = "{database}"',
+    ) + f'\nmaildir_root = "{dirs["root"]}"\n'
+    cfg = load_config(write_cfg(tmp_path, body))
+    assert cfg.maildir_root == Path(dirs["root"]).resolve()
+    assert cfg.notmuch_database == database.resolve()
 
 
 def test_env_value_overrides_win(tmp_path: Path, dirs, monkeypatch):

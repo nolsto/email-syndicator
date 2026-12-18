@@ -1,7 +1,8 @@
 """End-to-end test for the notmuch ``post-new`` hook workflow.
 
 The hook is the production trigger for notmuch-backed sync: ``notmuch new``
-indexes delivered mail, then executes ``<database.path>/.notmuch/hooks/post-new``.
+indexes delivered mail, then executes ``<database.path>/hooks/post-new`` for a
+split database/mail root layout.
 The test installs the shipped example hook and uses a real notmuch database and
 the real console script; sync itself is never invoked directly.
 """
@@ -23,8 +24,8 @@ requires_notmuch = pytest.mark.skipif(
 )
 
 
-def _install_hook(maildir: Path) -> None:
-    hooks = maildir / ".notmuch" / "hooks"
+def _install_hook(database: Path) -> None:
+    hooks = database / "hooks"
     hooks.mkdir(parents=True)
     hook = hooks / "post-new"
     shutil.copyfile(EXAMPLE_HOOK, hook)
@@ -59,6 +60,7 @@ def test_notmuch_post_new_hook_runs_sync(tmp_path: Path) -> None:
         name="first.eml",
         raw=message_bytes("hook-1", "first"),
     )
+    database = tmp_path / "xapian"
     output = tmp_path / "out"
 
     es_config = tmp_path / "config.toml"
@@ -66,14 +68,15 @@ def test_notmuch_post_new_hook_runs_sync(tmp_path: Path) -> None:
         f'engine = "notmuch"\n'
         f'base_url = "http://feeds.example.org/mail"\n'
         f'output_path = "{output}"\n'
-        f'notmuch_database = "{maildir}"\n'
+        f'notmuch_database = "{database}"\n'
+        f'maildir_root = "{maildir}"\n'
     )
 
-    _install_hook(maildir)
+    _install_hook(database)
 
     nm_config = tmp_path / "notmuch.cfg"
     nm_config.write_text(
-        f"[database]\npath={maildir.resolve()}\n\n"
+        f"[database]\npath={database.resolve()}\nmail_root={maildir.resolve()}\n\n"
         "[user]\nname=Hook Test\nprimary_email=hook@example.com\n"
     )
 
@@ -122,6 +125,7 @@ def test_notmuch_post_new_failure_fails_notmuch_new(tmp_path: Path) -> None:
         raw=message_bytes("hook-bad-1", "first"),
     )
     (maildir / "INBOX" / "feed.toml").write_text("[feed]\nlimit = 0\n")
+    database = tmp_path / "xapian"
     output = tmp_path / "out"
 
     es_config = tmp_path / "config.toml"
@@ -129,15 +133,15 @@ def test_notmuch_post_new_failure_fails_notmuch_new(tmp_path: Path) -> None:
         f'engine = "notmuch"\n'
         f'base_url = "http://feeds.example.org/mail"\n'
         f'output_path = "{output}"\n'
-        f'notmuch_database = "{maildir}"\n'
+        f'notmuch_database = "{database}"\n'
         f'maildir_root = "{maildir}"\n'
     )
 
-    _install_hook(maildir)
+    _install_hook(database)
 
     nm_config = tmp_path / "notmuch.cfg"
     nm_config.write_text(
-        f"[database]\npath={maildir.resolve()}\n\n"
+        f"[database]\npath={database.resolve()}\nmail_root={maildir.resolve()}\n\n"
         "[user]\nname=Hook Test\nprimary_email=hook@example.com\n"
     )
 

@@ -118,10 +118,29 @@ def test_notmuch_engine_matches_maildir_engine(tmp_path: Path):
     make_notmuch_db(root)
 
     maildir_result = MaildirEngine(root, Ignorer.from_patterns(())).messages_by_folder()
-    notmuch_result = NotmuchEngine(root, Ignorer.from_patterns(())).messages_by_folder()
+    notmuch_result = NotmuchEngine(
+        root, root, Ignorer.from_patterns(())
+    ).messages_by_folder()
 
     assert notmuch_result == maildir_result  # strays and root-mailbox files included
     assert set(notmuch_result) == {"INBOX", "Lists/notmuch", "Archive/2024"}
+
+
+@requires_notmuch
+def test_notmuch_engine_supports_separate_database_and_mail_root(tmp_path: Path):
+    root = tmp_path / "Mail"
+    root.mkdir()
+    database = tmp_path / "xapian"
+    make_corpus(root)
+    make_notmuch_db(root, database)
+    (root / "Empty" / "cur").mkdir(parents=True)
+
+    maildir_result = MaildirEngine(root, Ignorer.from_patterns(())).messages_by_folder()
+    engine = NotmuchEngine(database, root, Ignorer.from_patterns(()))
+    notmuch_result = engine.messages_by_folder()
+
+    assert notmuch_result == maildir_result
+    assert set(engine.folders()) == {"INBOX", "Lists/notmuch", "Archive/2024", "Empty"}
 
 
 @requires_notmuch
@@ -132,7 +151,7 @@ def test_notmuch_folders_follow_the_mailbox_tree_even_when_empty(tmp_path: Path)
     make_notmuch_db(root)
     (root / "Empty" / "cur").mkdir(parents=True)
 
-    engine = NotmuchEngine(root, Ignorer.from_patterns(()))
+    engine = NotmuchEngine(root, root, Ignorer.from_patterns(()))
 
     assert engine.folders() == {"INBOX", "Lists/notmuch", "Archive/2024", "Empty"}
 
@@ -148,7 +167,7 @@ def test_notmuch_engine_applies_ignore_patterns_like_maildir(tmp_path: Path):
         root, Ignorer.from_patterns(("*", "!INBOX/**"))
     ).messages_by_folder()
     notmuch_result = NotmuchEngine(
-        root, Ignorer.from_patterns(("*", "!INBOX/**"))
+        root, root, Ignorer.from_patterns(("*", "!INBOX/**"))
     ).messages_by_folder()
 
     assert notmuch_result == maildir_result
