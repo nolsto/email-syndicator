@@ -1,11 +1,11 @@
-# email-syndicator
+# Email Syndicator
 
 Turn Maildir folders into Atom 1.0 feeds collected in one OPML 2.0 index.
 
 `email-syndicator` reads a Maildir tree directly or queries an existing
-notmuch database, writes one dated feed file per folder to disk, and serves
-the feeds and OPML index with a small Django/nanodjango application. There is
-no database and no long-running process required for syncing.
+notmuch database, writes one dated feed file per Maildir folder to disk, and
+serves the feeds and OPML index with a small Django/nanodjango application.
+There is no database and no long-running process required for syncing.
 
 ## Quick start
 
@@ -13,7 +13,7 @@ Requirements:
 
 - Python 3.14 or newer
 - [`uv`](https://docs.astral.sh/uv/)
-- `notmuch` CLI only when using the notmuch engine
+- [`notmuch`](https://notmuchmail.org/) CLI only when using the notmuch engine
 
 Create a configuration file, for example `email-syndicator.toml`:
 
@@ -61,8 +61,8 @@ Optional keys:
 | Key | Default | Description |
 | --- | --- | --- |
 | `entry_limit` | `50` | Maximum entries kept per feed |
-| `ignore` | none | Gitignore-style patterns for folders or messages to exclude |
-| `content` | `["text/plain", "text/html"]` | Default body preference order; a folder's `feed.toml` overrides it |
+| `ignore` | none | Gitignore-style patterns for Maildir folders or messages to exclude |
+| `content` | `["text/plain", "text/html"]` | Default body preference order; a Maildir folder's `feed.toml` overrides it |
 | `auth_user` | none | HTTP Basic username |
 | `auth_password` | none | HTTP Basic password; must be set together with `auth_user` |
 | `opml_embed_credentials` | `false` | Embed Basic auth credentials in OPML outline `xmlUrl`s; requires `auth_user` and `auth_password` |
@@ -100,6 +100,9 @@ notmuch_database = "/home/me/.cache/notmuch"
 `mail_root`. The two may be the same directory (the traditional layout) or
 separate (a split layout). When `maildir_root` is omitted for the notmuch
 engine, it defaults to `notmuch_database`.
+
+With the notmuch engine, set `maildir_root` if the mail tree differs from the
+notmuch database path, and to enable Maildir folder manifests.
 
 The notmuch engine queries the existing index; it never runs `notmuch new`.
 Run `notmuch new` yourself after delivering mail. To synchronize automatically,
@@ -143,7 +146,7 @@ uv run email-syndicator -c config.toml sync
 
 ### `prune`
 
-Removes rendered feed state whose source folder no longer exists.
+Removes rendered feed state whose source Maildir folder no longer exists.
 
 ```sh
 uv run email-syndicator -c config.toml prune
@@ -151,9 +154,9 @@ uv run email-syndicator -c config.toml prune --dry-run
 ```
 
 Deleting messages does not remove entries from their feed; entries stay until
-evicted by `entry_limit` or a manifest's `limit`. Deleting a folder leaves its
-last feed on disk until `prune` is run. `sync` never removes feeds. Empty
-folders that still exist on disk keep their feeds.
+evicted by `entry_limit` or a manifest's `limit`. Deleting a Maildir folder
+leaves its last feed on disk until `prune` is run. `sync` never removes feeds.
+Empty Maildir folders that still exist on disk keep their feeds.
 
 ### `serve`
 
@@ -166,9 +169,10 @@ Routes:
 | Path | Content |
 | --- | --- |
 | `/` or `/feeds.opml` | OPML 2.0 index of all current feeds |
-| `/<slug>` or `/<slug>.xml` | Atom 1.0 feed for a folder |
+| `/<slug>` or `/<slug>.xml` | Atom 1.0 feed for a Maildir folder |
 
-Nested folders use slash-separated slugs, for example `/lists/notmuch.xml`.
+Nested Maildir folders use slash-separated slugs, for example
+`/lists/notmuch.xml`.
 Only `GET` and `HEAD` are allowed. Feeds and the OPML index support
 conditional requests (`ETag` and `Last-Modified`).
 
@@ -191,11 +195,11 @@ from its URL but do not propagate those credentials to the feeds listed in the
 outlines. Set `opml_embed_credentials = true` to include the configured Basic
 credentials in each OPML outline's `xmlUrl`.
 
-## Per-folder manifests
+## Maildir folder manifests
 
 An optional `feed.toml` in a Maildir folder customizes that folder's feed.
-The file sits beside the folder's `new/` and `cur/` directories and must have
-a `[feed]` table:
+The file sits beside its `new/` and `cur/` directories and must have a
+`[feed]` table:
 
 ```toml
 [feed]
@@ -221,23 +225,30 @@ Supported keys:
 | `entry_link_patterns` | Table mapping link relations (`alternate`, `related`, `self`, `enclosure`, `via`) to a regex or list of regexes |
 | `icon` / `logo` | Base64-encoded PNG data |
 
-By default a feed has an alternate link pointing at `base_url`. If the
-manifest includes a link with `rel = "alternate"` (the default for bare URL
-strings under `link`/`links`), that link replaces the default alternate;
-non-alternate manifest links leave the default in place. A harvested
-`List-Url` link is emitted as `rel="related"` instead of `rel="alternate"`
-while a manifest alternate overrides it, so the manifest link remains the
-feed's sole alternate while the `List-Url` value is still preserved in state.
+Every feed has one primary `<link rel="alternate">`, which defaults to
+`base_url`.
 
-If a folder contains `icon.png` or `logo.png`, it is embedded automatically
-unless the manifest provides an explicit value.
+- A manifest link with `rel = "alternate"` (the default for bare URL strings
+  under `link`/`links`) replaces that default. Non-alternate manifest links
+  leave it in place.
+- A `List-Url` link harvested from a message header normally uses
+  `rel="alternate"`. When a manifest supplies an `alternate`, the `List-Url`
+  link is emitted as `rel="related"` instead. This keeps a single alternate
+  link while preserving `List-Url` in feed state.
 
-Manifest changes re-render the feed on the next sync. A manifest's `content`
-key overrides the global `content` setting for that folder. The `content`
-preference applies when messages are extracted, so changing it (globally or per
-folder) affects newly extracted entries; entries already in the feed keep their
-recorded body. Invalid manifests fail `sync` with a configuration error rather
-than being ignored.
+If a Maildir folder contains `icon.png` or `logo.png`, it is embedded
+automatically as a base64 `data:image/png;base64,...` URI in the feed's
+`<icon>` or `<logo>` element, unless the manifest provides an explicit value.
+
+A manifest's `content` key overrides the global `content` setting for that
+Maildir folder. The `content` preference applies when messages are extracted,
+so changing it (globally or per Maildir folder) affects newly extracted
+entries; entries already in the feed keep their recorded body.
+
+Manifest changes re-render the feed on the next sync.
+
+Invalid manifests fail `sync` with a configuration error rather than being
+ignored.
 
 Entry link pattern keys extract per-entry `<link rel="..." href="...">`
 elements (useful for feed readers that fetch full text or traverse links). For
@@ -267,9 +278,6 @@ the same relation. If no URL matches, that link is simply omitted. Because
 patterns run at render time, editing them rewrites the feed without rebuilding
 state.
 
-With the notmuch engine, set `maildir_root` if the mail tree differs from the
-notmuch database path, and to enable per-folder manifests.
-
 ## Feed behavior
 
 - Feeds are Atom 1.0; the OPML index is OPML 2.0.
@@ -282,8 +290,6 @@ notmuch database path, and to enable per-folder manifests.
 - A non-empty `List-Url` message header is harvested into a feed-level link.
 - Rendered state lives at
   `output_path/feeds/<slug>/<YYYYMMDDTHHMMSSZ>.xml`.
-
-See `docs/architecture.txt` for the disk layout and internal pipeline details.
 
 ## Development
 
