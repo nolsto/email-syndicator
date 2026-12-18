@@ -2,26 +2,39 @@
 
 Rendering goes through Django's feed generator (the same machinery
 django.contrib.syndication serves feeds with), extended in the standard
-feed_type way: entries carry no alternate link -- a message has no web
-representation, and RFC 4287 only demands one when an entry has no
-content -- and the message body is written as <content type="text"|"html">.
+feed_type way: entries normally carry no alternate link -- a message has no
+web representation, and RFC 4287 only demands one when an entry has no
+content -- unless a folder manifest's entry_link_pattern(s) extracts one from
+the body, and the message body is written as <content type="text"|"html">.
 """
 
 import hashlib
+import html
 import os
+import re
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from django.utils import feedgenerator
 from django.utils.text import slugify
 
 from .config import Config
-from .manifest import FeedManifest
-from .models import LIST_URL_TITLE, Entry
+from .manifest import EntryLinkPattern, FeedManifest
+from .models import LIST_URL_TITLE, Entry, MIMEType
 
 # Dated filename format: the sole sync state for a feed (parseable back
 # into the mtime cutoff for the next sync).
 _TIMESTAMP = "%Y%m%dT%H%M%SZ"
+_SINGLE_ENTRY_LINK_RELS = frozenset({"alternate", "self"})
+
+
+@dataclass(frozen=True)
+class EntryLink:
+    rel: str
+    href: str
 
 
 class MailFeed(feedgenerator.Atom1Feed):
@@ -83,6 +96,8 @@ class MailFeed(feedgenerator.Atom1Feed):
                 handler.addQuickElement("email", item["author_email"])
             handler.endElement("author")
         handler.addQuickElement("id", item["unique_id"])
+        for link in item["entry_links"]:
+            handler.addQuickElement("link", "", {"rel": link.rel, "href": link.href})
         handler.addQuickElement(
             "content", item["description"], {"type": item["content_type"]}
         )
@@ -192,6 +207,7 @@ def render_feed(
         feed.add_item(
             title=entry.title,
             link=None,
+            entry_links=_entry_links(entry, manifest.entry_link_patterns),
             description=entry.body.text,
             content_type=entry.body.content_type,
             author_name=entry.author.name if entry.author else None,
@@ -201,6 +217,73 @@ def render_feed(
             unique_id=entry.id,
         )
     return feed.writeString("utf-8")
+
+
+class _HrefCollector(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.hrefs: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() != "a":
+            return
+        for name, value in attrs:
+            if name.lower() == "href" and value:
+                self.hrefs.append(value)
+
+
+def _entry_links(
+    entry: Entry, patterns: tuple[EntryLinkPattern, ...]
+) -> tuple[EntryLink, ...]:
+    if not patterns:
+        return ()
+    if entry.body.mime_type == MIMEType.HTML:
+        collector = _HrefCollector()
+        collector.feed(entry.body.text)
+        collector.close()
+        candidates = collector.hrefs
+    else:
+        candidates = [entry.body.text]
+    links: list[EntryLink] = []
+    seen: set[tuple[str, str]] = set()
+    single_seen: set[str] = set()
+    for spec in patterns:
+        if spec.rel in _SINGLE_ENTRY_LINK_RELS and spec.rel in single_seen:
+            continue
+        url = _pattern_url(candidates, spec.pattern)
+        if url is None:
+            continue
+        key = (spec.rel, url)
+        if key in seen:
+            continue
+        seen.add(key)
+        links.append(EntryLink(rel=spec.rel, href=url))
+        if spec.rel in _SINGLE_ENTRY_LINK_RELS:
+            single_seen.add(spec.rel)
+    return tuple(links)
+
+
+def _pattern_url(candidates: list[str], pattern: re.Pattern[str]) -> str | None:
+    for candidate in candidates:
+        for match in pattern.finditer(candidate):
+            url = _http_url(match.group(0))
+            if url is not None:
+                return url
+    return None
+
+
+def _http_url(value: str) -> str | None:
+    url = html.unescape(value).strip()
+    if not url or any(ch.isspace() for ch in url):
+        return None
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in ("http", "https") or not host:
+        return None
+    return url
 
 
 def write_feed(

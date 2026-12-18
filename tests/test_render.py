@@ -1,5 +1,6 @@
 """Rendering tests: Atom via feedparser round-trip, OPML via ElementTree."""
 
+import re
 import xml.etree.ElementTree as ET
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -16,7 +17,7 @@ from email_syndicator.atom_render import (
     write_feed,
 )
 from email_syndicator.config import Config
-from email_syndicator.manifest import FeedLink, FeedManifest
+from email_syndicator.manifest import EntryLinkPattern, FeedLink, FeedManifest
 from email_syndicator.models import (
     Author,
     Body,
@@ -312,6 +313,173 @@ def test_feed_meta_read_rejects_unreadable_file(tmp_path: Path):
     with pytest.raises(UnreadableFeedState, match="unreadable feed state") as exc:
         FeedMeta.from_file(path)
     assert str(path) in str(exc.value)
+
+
+def entry_links_manifest(*specs: tuple[str, str]) -> FeedManifest:
+    return FeedManifest(
+        entry_link_patterns=tuple(
+            EntryLinkPattern(rel, re.compile(pattern)) for rel, pattern in specs
+        )
+    )
+
+
+def entry_link_attrs(xml: str) -> list[tuple[str, str]]:
+    entry = ET.fromstring(xml).find("{http://www.w3.org/2005/Atom}entry")
+    assert entry is not None
+    return [
+        (link.attrib["rel"], link.attrib["href"])
+        for link in entry.findall("{http://www.w3.org/2005/Atom}link")
+    ]
+
+
+def test_entry_link_pattern_extracts_html_href(tmp_path: Path):
+    config = make_config(tmp_path)
+    entry = make_entry(
+        "id-link",
+        body=Body(
+            mime_type=MIMEType.HTML,
+            text='<p><a href="https://example.com/post?a=1&amp;b=2">read</a></p>',
+        ),
+    )
+    manifest = entry_links_manifest(("alternate", r"https://example\.com/\S+"))
+    xml = render_feed(config, "INBOX", [entry], updated=SYNC_TIME, manifest=manifest)
+
+    parsed = feedparser.parse(xml)
+    assert not parsed.bozo
+    assert parsed.entries[0].link == "https://example.com/post?a=1&b=2"
+
+
+def test_entry_link_pattern_extracts_url_from_text_body(tmp_path: Path):
+    config = make_config(tmp_path)
+    entry = make_entry(
+        "id-text-link",
+        body=Body(
+            mime_type=MIMEType.TEXT,
+            text="read online at https://example.com/news/1 today",
+        ),
+    )
+    manifest = entry_links_manifest(("alternate", r"https://example\.com/\S+"))
+    xml = render_feed(config, "INBOX", [entry], updated=SYNC_TIME, manifest=manifest)
+
+    parsed = feedparser.parse(xml)
+    assert not parsed.bozo
+    assert parsed.entries[0].link == "https://example.com/news/1"
+
+
+def test_entry_link_omitted_for_non_http_match_or_no_match(tmp_path: Path):
+    config = make_config(tmp_path)
+    entries = [
+        make_entry(
+            "id-mailto",
+            body=Body(
+                mime_type=MIMEType.HTML,
+                text='<a href="mailto:someone@example.com">mail</a>',
+            ),
+        ),
+        make_entry(
+            "id-relative",
+            body=Body(
+                mime_type=MIMEType.HTML,
+                text='<a href="/relative/path">relative</a>',
+            ),
+        ),
+    ]
+    manifest = entry_links_manifest(("alternate", r".+"))
+    xml = render_feed(config, "INBOX", entries, updated=SYNC_TIME, manifest=manifest)
+
+    root = ET.fromstring(xml)
+    entries = root.findall("{http://www.w3.org/2005/Atom}entry")
+    assert len(entries) == 2
+    assert all(entry.find("{http://www.w3.org/2005/Atom}link") is None for entry in entries)
+
+
+def test_entry_link_renders_all_relations(tmp_path: Path):
+    config = make_config(tmp_path)
+    entry = make_entry(
+        "id-all-links",
+        body=Body(
+            mime_type=MIMEType.HTML,
+            text=(
+                '<a href="https://example.com/article">article</a>'
+                '<a href="https://example.com/discuss/1">discussion</a>'
+                '<a href="https://example.com/entries/1">self</a>'
+                '<a href="https://cdn.example.com/audio.mp3">audio</a>'
+                '<a href="https://lists.example.com/archive/1">archive</a>'
+            ),
+        ),
+    )
+    manifest = entry_links_manifest(
+        ("alternate", r"https://example\.com/article"),
+        ("related", r"https://example\.com/discuss/\S+"),
+        ("self", r"https://example\.com/entries/\S+"),
+        ("enclosure", r"https://cdn\.example\.com/\S+\.mp3"),
+        ("via", r"https://lists\.example\.com/archive/\S+"),
+    )
+    xml = render_feed(config, "INBOX", [entry], updated=SYNC_TIME, manifest=manifest)
+
+    assert entry_link_attrs(xml) == [
+        ("alternate", "https://example.com/article"),
+        ("related", "https://example.com/discuss/1"),
+        ("self", "https://example.com/entries/1"),
+        ("enclosure", "https://cdn.example.com/audio.mp3"),
+        ("via", "https://lists.example.com/archive/1"),
+    ]
+
+
+def test_entry_link_repeatable_relations_emit_per_pattern_and_dedupe(tmp_path: Path):
+    config = make_config(tmp_path)
+    entry = make_entry(
+        "id-repeat-links",
+        body=Body(
+            mime_type=MIMEType.HTML,
+            text=(
+                '<a href="https://example.com/related/a">a</a>'
+                '<a href="https://example.com/related/b">b</a>'
+                '<a href="https://example.com/source">source</a>'
+            ),
+        ),
+    )
+    manifest = entry_links_manifest(
+        ("related", r"https://example\.com/related/\S+"),
+        ("related", r"https://example\.com/related/b"),
+        ("related", r"https://example\.com/related/\S+"),
+        ("via", r"https://example\.com/source"),
+    )
+    xml = render_feed(config, "INBOX", [entry], updated=SYNC_TIME, manifest=manifest)
+
+    assert entry_link_attrs(xml) == [
+        ("related", "https://example.com/related/a"),
+        ("related", "https://example.com/related/b"),
+        ("via", "https://example.com/source"),
+    ]
+
+
+def test_entry_link_single_relations_use_first_matching_pattern(tmp_path: Path):
+    config = make_config(tmp_path)
+    entry = make_entry(
+        "id-single-links",
+        body=Body(
+            mime_type=MIMEType.HTML,
+            text=(
+                '<a href="https://example.com/one">one</a>'
+                '<a href="https://example.com/two">two</a>'
+                '<a href="https://example.com/self">self</a>'
+            ),
+        ),
+    )
+    manifest = entry_links_manifest(
+        ("alternate", r"does-not-match"),
+        ("alternate", r"https://example\.com/one"),
+        ("alternate", r"https://example\.com/two"),
+        ("self", r"no-self-match"),
+        ("self", r"https://example\.com/self"),
+    )
+    xml = render_feed(config, "INBOX", [entry], updated=SYNC_TIME, manifest=manifest)
+
+    assert entry_link_attrs(xml) == [
+        ("alternate", "https://example.com/one"),
+        ("self", "https://example.com/self"),
+    ]
 
 
 def test_render_opml_document():

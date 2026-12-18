@@ -20,6 +20,7 @@ state is rebuilt (delete the feed's dated file to force that).
 
 import base64
 import binascii
+import re
 import tomllib
 import warnings
 from dataclasses import dataclass, replace
@@ -43,7 +44,11 @@ _KEYS = (
     "icon",
     "logo",
     "content",
+    "entry_link_pattern",
+    "entry_link_patterns",
 )
+
+_ENTRY_LINK_RELS = ("alternate", "related", "self", "enclosure", "via")
 
 
 class ManifestError(ConfigError):
@@ -60,6 +65,14 @@ class FeedLink:
 
 
 @dataclass(frozen=True)
+class EntryLinkPattern:
+    """One regex pattern for extracting an entry link of a given relation."""
+
+    rel: str
+    pattern: re.Pattern[str]
+
+
+@dataclass(frozen=True)
 class FeedManifest:
     """Feed-level overrides from one folder's feed.toml (+ icon files).
 
@@ -73,6 +86,7 @@ class FeedManifest:
     icon: str | None = None  # data: URI
     logo: str | None = None  # data: URI
     body_pref: tuple[MIMEType, ...] | None = None
+    entry_link_patterns: tuple[EntryLinkPattern, ...] = ()
 
     @classmethod
     def load(cls, folder_dir: Path | None) -> Self:
@@ -115,6 +129,7 @@ class FeedManifest:
             icon=_validate_data_uri(table.get("icon"), "icon", path),
             logo=_validate_data_uri(table.get("logo"), "logo", path),
             body_pref=_validate_content(table.get("content"), path),
+            entry_link_patterns=_validate_entry_link_patterns(table, path),
         )
 
     @classmethod
@@ -206,6 +221,76 @@ def _validate_content(
         return MIMEType.parse_preference(value)
     except (TypeError, ValueError) as e:
         _fail(path, str(e))
+
+
+def _validate_entry_link_patterns(
+    table: dict, path: Path
+) -> tuple[EntryLinkPattern, ...]:
+    single = table.get("entry_link_pattern")
+    mapped = table.get("entry_link_patterns")
+    if mapped is not None and not isinstance(mapped, dict):
+        _fail(path, "'entry_link_patterns' must map link relations to regex patterns")
+    if isinstance(mapped, dict) and single is not None and "alternate" in mapped:
+        _fail(
+            path,
+            "use either 'entry_link_pattern' or 'entry_link_patterns.alternate', not both",
+        )
+    out: list[EntryLinkPattern] = []
+    if single is not None:
+        out.append(
+            EntryLinkPattern(
+                rel="alternate",
+                pattern=_compile_entry_link_pattern(single, "entry_link_pattern", path),
+            )
+        )
+    if isinstance(mapped, dict):
+        if not mapped:
+            _fail(path, "'entry_link_patterns' must contain at least one relation")
+        unknown = set(mapped) - set(_ENTRY_LINK_RELS)
+        if unknown:
+            _fail(
+                path,
+                "unknown entry link relation(s) in 'entry_link_patterns': "
+                f"{', '.join(sorted(unknown))}",
+            )
+        for rel in _ENTRY_LINK_RELS:
+            if rel not in mapped:
+                continue
+            value = mapped[rel]
+            if isinstance(value, str):
+                values = [value]
+            elif isinstance(value, list) and value:
+                values = value
+            else:
+                _fail(
+                    path,
+                    f"entry_link_patterns.{rel} must be a regex string "
+                    "or a non-empty list of regex strings",
+                )
+            for i, item in enumerate(values):
+                key = (
+                    f"entry_link_patterns.{rel}"
+                    if isinstance(value, str)
+                    else f"entry_link_patterns.{rel}[{i}]"
+                )
+                out.append(
+                    EntryLinkPattern(
+                        rel=rel,
+                        pattern=_compile_entry_link_pattern(item, key, path),
+                    )
+                )
+    return tuple(out)
+
+
+def _compile_entry_link_pattern(
+    value: object, key: str, path: Path
+) -> re.Pattern[str]:
+    if not isinstance(value, str) or not value.strip():
+        _fail(path, f"'{key}' must be a non-empty regex string")
+    try:
+        return re.compile(value)
+    except re.error as e:
+        _fail(path, f"'{key}' is not a valid regex: {e}")
 
 
 def _image_data_uri(path: Path) -> str | None:

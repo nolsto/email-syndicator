@@ -213,6 +213,79 @@ def test_bad_content_fails(tmp_path: Path, body: str) -> None:
         FeedManifest.load(folder)
 
 
+def test_entry_link_pattern_compiles(tmp_path: Path) -> None:
+    folder = tmp_path / "Work"
+    write_manifest(folder, "[feed]\nentry_link_pattern = 'https://example\\.com/[^\"]+'\n")
+    manifest = FeedManifest.load(folder)
+    assert [(p.rel, p.pattern.pattern) for p in manifest.entry_link_patterns] == [
+        ("alternate", 'https://example\\.com/[^"]+')
+    ]
+    assert manifest.entry_link_patterns[0].pattern.search("https://example.com/post")
+
+
+def test_entry_link_patterns_map_compiled_in_relation_order(tmp_path: Path) -> None:
+    folder = tmp_path / "Work"
+    write_manifest(
+        folder,
+        "[feed]\n[feed.entry_link_patterns]\n"
+        "via = 'p-via'\n"
+        "alternate = ['p-alt-1', 'p-alt-2']\n"
+        "related = 'p-related'\n",
+    )
+    manifest = FeedManifest.load(folder)
+    assert [(p.rel, p.pattern.pattern) for p in manifest.entry_link_patterns] == [
+        ("alternate", "p-alt-1"),
+        ("alternate", "p-alt-2"),
+        ("related", "p-related"),
+        ("via", "p-via"),
+    ]
+
+
+def test_entry_link_single_shorthand_and_other_relations_combine(tmp_path: Path) -> None:
+    folder = tmp_path / "Work"
+    write_manifest(
+        folder,
+        "[feed]\nentry_link_pattern = 'p-alt'\n"
+        "[feed.entry_link_patterns]\nrelated = 'p-related'\n",
+    )
+    manifest = FeedManifest.load(folder)
+    assert [(p.rel, p.pattern.pattern) for p in manifest.entry_link_patterns] == [
+        ("alternate", "p-alt"),
+        ("related", "p-related"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("body", "match"),
+    [
+        ("[feed]\nentry_link_pattern = ''\n", "entry_link_pattern"),
+        ("[feed]\nentry_link_pattern = 5\n", "entry_link_pattern"),
+        ("[feed]\nentry_link_pattern = '('\n", "entry_link_pattern"),
+        ("[feed]\nentry_link_patterns = 'nope'\n", "entry_link_patterns"),
+        ("[feed]\n[feed.entry_link_patterns]\n", "entry_link_patterns"),
+        ("[feed]\n[feed.entry_link_patterns]\nalternate = []\n", "entry_link_patterns.alternate"),
+        ("[feed]\n[feed.entry_link_patterns]\nalternate = 5\n", "entry_link_patterns.alternate"),
+        ("[feed]\n[feed.entry_link_patterns]\nalternate = ''\n", "entry_link_patterns.alternate"),
+        ("[feed]\n[feed.entry_link_patterns]\nalternate = ['ok', '(']\n", r"alternate\[1\]"),
+        ("[feed]\n[feed.entry_link_patterns]\nbogus = 'p'\n", "bogus"),
+        (
+            (
+                "[feed]\nentry_link_pattern = 'p'\n"
+                "[feed.entry_link_patterns]\nalternate = 'q'\n"
+            ),
+            "not both",
+        ),
+    ],
+)
+def test_bad_entry_link_patterns_fail(
+    tmp_path: Path, body: str, match: str
+) -> None:
+    folder = tmp_path / "Work"
+    write_manifest(folder, body)
+    with pytest.raises(ManifestError, match=match):
+        FeedManifest.load(folder)
+
+
 def test_unknown_keys_warn(tmp_path: Path) -> None:
     folder = tmp_path / "Work"
     write_manifest(folder, "[feed]\nlimit = 5\nbogus = 1\n")

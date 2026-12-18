@@ -202,6 +202,7 @@ a `[feed]` table:
 limit = 20
 categories = ["mailing-lists", "notmuch"]
 content = ["text/html", "text/plain"]
+entry_link_pattern = "https://example\\.com/newsletter/[^\\s\"]+"
 links = [
   "https://example.com/docs",
   { href = "https://example.com/archive", rel = "related", title = "Archive" },
@@ -216,6 +217,8 @@ Supported keys:
 | `categories` or `category` | One string or a list of feed categories |
 | `links` or `link` | URLs or `{ href, rel, title }` tables for extra feed links |
 | `content` | Body preference order override: `"text/plain"` and/or `"text/html"` |
+| `entry_link_pattern` | Shorthand regex for an `alternate` entry link |
+| `entry_link_patterns` | Table mapping link relations (`alternate`, `related`, `self`, `enclosure`, `via`) to a regex or list of regexes |
 | `icon` / `logo` | Base64-encoded PNG data |
 
 If a folder contains `icon.png` or `logo.png`, it is embedded automatically
@@ -227,6 +230,34 @@ preference applies when messages are extracted, so changing it (globally or per
 folder) affects newly extracted entries; entries already in the feed keep their
 recorded body. Invalid manifests fail `sync` with a configuration error rather
 than being ignored.
+
+Entry link pattern keys extract per-entry `<link rel="..." href="...">`
+elements (useful for feed readers that fetch full text or traverse links). For
+HTML bodies each regex is applied to each anchor's `href` value; for plain-text
+bodies it is applied to the body text. Regexes should match the URL itself, not
+an `href="..."` wrapper. A whole match is used only when it is an absolute
+`http`/`https` URL.
+
+`entry_link_pattern` is shorthand for a single `alternate` pattern and must
+not be combined with `entry_link_patterns.alternate`. The structured form
+accepts a regex string or a non-empty list of regex strings per relation:
+
+```toml
+[feed.entry_link_patterns]
+alternate = ["https://example\\.com/newsletter/[^\\s\"]+"]
+related = "https://example\\.com/discussion/[^\\s\"]+"
+self = "https://example\\.com/entry/[^\\s\"]+"
+enclosure = "https://cdn\\.example\\.com/.*\\.mp3"
+via = "https://lists\\.example\\.com/archive/[^\\s\"]+"
+```
+
+Relations are emitted in the order `alternate`, `related`, `self`,
+`enclosure`, `via`, with pattern order preserved. `alternate` and `self` use
+the first matching pattern and emit at most one link; `related`, `enclosure`,
+and `via` emit one link per matching pattern, suppressing duplicate hrefs for
+the same relation. If no URL matches, that link is simply omitted. Because
+patterns run at render time, editing them rewrites the feed without rebuilding
+state.
 
 With the notmuch engine, set `maildir_root` if the mail tree differs from the
 notmuch database path, and to enable per-folder manifests.

@@ -664,6 +664,36 @@ def test_manifest_applies_without_new_mail(tmp_path: Path, monkeypatch: pytest.M
     )
 
 
+def test_entry_link_pattern_applies_without_new_mail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    root = make_mailbox(tmp_path)
+    raw = message_bytes("id-url").replace(
+        b"plain body line one", b"read at https://example.com/newsletter/1 now"
+    )
+    make_maildir(root, folder="INBOX", name="url.eml", raw=raw)
+    config = make_config(tmp_path, root)
+    pin_clock(monkeypatch, T0)
+    assert sync_module.run_sync(config) == 3
+    assert 'href="https://example.com/newsletter/1"' not in feed_text(tmp_path, "inbox")
+
+    (root / "INBOX" / "feed.toml").write_text(
+        "[feed]\nentry_link_pattern = 'https://example\\.com/\\S+'\n"
+    )
+    pin_clock(monkeypatch, T0 + timedelta(hours=1))
+    assert sync_module.run_sync(config) == 1
+    parsed = feedparser.parse(feed_text(tmp_path, "inbox"))
+    by_id = {entry.id: entry for entry in parsed.entries}
+    assert by_id["id-url"].link == "https://example.com/newsletter/1"
+
+    (root / "INBOX" / "feed.toml").unlink()
+    pin_clock(monkeypatch, T0 + timedelta(hours=2))
+    assert sync_module.run_sync(config) == 1
+    parsed = feedparser.parse(feed_text(tmp_path, "inbox"))
+    by_id = {entry.id: entry for entry in parsed.entries}
+    assert by_id["id-url"].link != "https://example.com/newsletter/1"
+
+
 def test_manifest_removal_reverts_the_feed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     root = make_mailbox(tmp_path)
     config = make_config(tmp_path, root)
