@@ -292,3 +292,8 @@ uv sync
 uv run pytest
 ruff check src tests
 ```
+
+## AI assistance disclosure
+
+Portions of this project were developed with the assistance of large language
+models, including Qwen3.8 27B and DeepSeek v4.1 Flash.
