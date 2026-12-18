@@ -21,6 +21,7 @@ from email_syndicator.models import (
     Author,
     Body,
     Entry,
+    FeedMeta,
     FeedState,
     MIMEType,
     UnreadableFeedState,
@@ -286,6 +287,30 @@ def test_feed_state_read_rejects_unreadable_file(tmp_path: Path):
     path.write_bytes(b"<broken")
     with pytest.raises(UnreadableFeedState, match="unreadable feed state") as exc:
         FeedState.from_file(path)
+    assert str(path) in str(exc.value)
+
+
+def test_feed_meta_reads_feed_children_not_entries(tmp_path: Path):
+    config = make_config(tmp_path)
+    entry = make_entry(
+        "id-x",
+        "entry title, not feed title",
+        body=Body(mime_type=MIMEType.HTML, text="<p>body</p>"),
+    )
+    xml = render_feed(config, "INBOX", [entry], updated=SYNC_TIME)
+    path = write_feed(config, "INBOX", xml, now=SYNC_TIME)
+
+    assert FeedMeta.from_file(path) == FeedMeta(
+        title="INBOX",
+        xml_url="http://feeds.example.com/inbox.xml",
+    )
+
+
+def test_feed_meta_read_rejects_unreadable_file(tmp_path: Path):
+    path = tmp_path / "20250113T120000Z.xml"
+    path.write_bytes(b"<broken")
+    with pytest.raises(UnreadableFeedState, match="unreadable feed state") as exc:
+        FeedMeta.from_file(path)
     assert str(path) in str(exc.value)
 
 

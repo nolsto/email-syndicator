@@ -9,6 +9,7 @@ differently.
 
 import email.policy
 import hashlib
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.message import EmailMessage, MIMEPart
@@ -212,6 +213,46 @@ class Entry:
 
 class UnreadableFeedState(ValueError):
     """A rendered feed file on disk is not well-formed XML."""
+
+
+@dataclass(frozen=True)
+class FeedMeta:
+    """Feed-level metadata needed by the OPML index.
+
+    Deliberately avoids feedparser and entry bodies: the OPML request only
+    needs the title and self link, while a full FeedState parse would process
+    every rendered HTML body on disk. iterparse still walks the whole document
+    so malformed state fails loudly, and clears elements as it goes to keep
+    memory flat.
+    """
+
+    title: str
+    xml_url: str
+
+    @classmethod
+    def from_file(cls, path: Path) -> FeedMeta:
+        title = ""
+        xml_url = ""
+        depth = 0
+        try:
+            for event, elem in ET.iterparse(path, events=("start", "end")):
+                if event == "start":
+                    depth += 1
+                    continue
+                depth -= 1
+                # Direct children of the Atom <feed> end at depth 1.
+                if depth == 1 and isinstance(elem.tag, str):
+                    tag = elem.tag.rsplit("}", 1)[-1]
+                    if tag == "title":
+                        title = elem.text or ""
+                    elif tag == "link" and elem.get("rel") == "self":
+                        xml_url = elem.get("href") or ""
+                elem.clear()
+        except ET.ParseError as e:
+            raise UnreadableFeedState(
+                f"unreadable feed state at {path}: {e}"
+            ) from None
+        return cls(title=title, xml_url=xml_url)
 
 
 @dataclass(frozen=True)

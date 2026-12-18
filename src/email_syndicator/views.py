@@ -30,7 +30,7 @@ from django.urls import path
 from django.views.decorators.http import condition, require_safe
 
 from .atom_render import state_file_at
-from .models import FeedState, UnreadableFeedState
+from .models import FeedMeta, UnreadableFeedState
 from .opml import Outline, render_opml
 
 ATOM_MIME = "application/atom+xml; charset=utf-8"
@@ -253,13 +253,13 @@ def _opml_outlines(cache: _FeedCache) -> list[Outline]:
     outlines = []
     for _, state_path in _state_files(cache):
         try:
-            state = FeedState.from_file(state_path)
+            meta = FeedMeta.from_file(state_path)
         except OSError:
             continue  # vanished mid-read (sync replacing it): not a feed yet
         outlines.append(
             Outline(
-                text=state.title,
-                xml_url=_credentialed_url(state.xml_url, _opml_userinfo),
+                text=meta.title,
+                xml_url=_credentialed_url(meta.xml_url, _opml_userinfo),
             )
         )
     return outlines
