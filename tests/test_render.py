@@ -121,6 +121,61 @@ def test_render_feed_round_trip_from_real_file(tmp_path: Path):
     assert entry_el.find("{http://www.w3.org/2005/Atom}content").get("type") == "text"
 
 
+def test_manifest_alternate_link_replaces_default_feed_link(tmp_path: Path):
+    config = make_config(tmp_path)
+    entry = [make_entry("id-x")]
+    atom_ns = "{http://www.w3.org/2005/Atom}"
+
+    def feed_links(xml: str) -> list[tuple[str, str]]:
+        feed = ET.fromstring(xml)
+        return [
+            (link.attrib["rel"], link.attrib["href"])
+            for link in feed.findall(f"{atom_ns}link")
+        ]
+
+    default = render_feed(config, "INBOX", entry, updated=SYNC_TIME)
+    assert ("alternate", "http://feeds.example.com") in feed_links(default)
+
+    custom = render_feed(
+        config,
+        "INBOX",
+        entry,
+        updated=SYNC_TIME,
+        manifest=FeedManifest(links=(FeedLink(href="https://custom.example/"),)),
+    )
+    assert feed_links(custom) == [
+        ("self", "http://feeds.example.com/inbox.xml"),
+        ("alternate", "https://custom.example/"),
+    ]
+
+    explicit = render_feed(
+        config,
+        "INBOX",
+        entry,
+        updated=SYNC_TIME,
+        manifest=FeedManifest(
+            links=(FeedLink(href="https://custom.example/", rel="alternate"),)
+        ),
+    )
+    assert ("alternate", "https://custom.example/") in feed_links(explicit)
+    assert ("alternate", "http://feeds.example.com") not in feed_links(explicit)
+
+    related_only = render_feed(
+        config,
+        "INBOX",
+        entry,
+        updated=SYNC_TIME,
+        manifest=FeedManifest(
+            links=(FeedLink(href="https://related.example/", rel="related"),)
+        ),
+    )
+    assert feed_links(related_only) == [
+        ("alternate", "http://feeds.example.com"),
+        ("self", "http://feeds.example.com/inbox.xml"),
+        ("related", "https://related.example/"),
+    ]
+
+
 def test_render_feed_emits_harvested_list_url_link(tmp_path: Path):
     xml = render_feed(
         make_config(tmp_path),
@@ -138,7 +193,7 @@ def test_render_feed_emits_harvested_list_url_link(tmp_path: Path):
         link for link in parsed.feed.links if link.get("title") == "List-Url"
     ]
     assert [(l["rel"], l["href"]) for l in harvested] == [
-        ("alternate", "https://lists.example.com/archive")
+        ("related", "https://lists.example.com/archive")
     ]
     # Harvested link sits after the self link and before manifest extras.
     assert (
@@ -153,6 +208,22 @@ def test_render_feed_emits_harvested_list_url_link(tmp_path: Path):
     assert all(
         link.get("title") != "List-Url" for link in feedparser.parse(plain).feed.links
     )
+
+    no_manifest = render_feed(
+        make_config(tmp_path),
+        "INBOX",
+        [make_entry("id-x")],
+        updated=SYNC_TIME,
+        list_url="https://lists.example.com/archive",
+    )
+    harvested_no_manifest = [
+        link
+        for link in feedparser.parse(no_manifest).feed.links
+        if link.get("title") == "List-Url"
+    ]
+    assert [(l["rel"], l["href"]) for l in harvested_no_manifest] == [
+        ("alternate", "https://lists.example.com/archive")
+    ]
 
 
 def test_entry_fields_round_trip(tmp_path: Path):

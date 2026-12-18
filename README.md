@@ -215,11 +215,19 @@ Supported keys:
 | --- | --- |
 | `limit` | Positive entry limit for this feed |
 | `categories` or `category` | One string or a list of feed categories |
-| `links` or `link` | URLs or `{ href, rel, title }` tables for extra feed links |
+| `links` or `link` | URLs or `{ href, rel, title }` tables for feed links; an `alternate` link replaces the default `base_url` alternate |
 | `content` | Body preference order override: `"text/plain"` and/or `"text/html"` |
 | `entry_link_pattern` | Shorthand regex for an `alternate` entry link |
 | `entry_link_patterns` | Table mapping link relations (`alternate`, `related`, `self`, `enclosure`, `via`) to a regex or list of regexes |
 | `icon` / `logo` | Base64-encoded PNG data |
+
+By default a feed has an alternate link pointing at `base_url`. If the
+manifest includes a link with `rel = "alternate"` (the default for bare URL
+strings under `link`/`links`), that link replaces the default alternate;
+non-alternate manifest links leave the default in place. A harvested
+`List-Url` link is emitted as `rel="related"` instead of `rel="alternate"`
+while a manifest alternate overrides it, so the manifest link remains the
+feed's sole alternate while the `List-Url` value is still preserved in state.
 
 If a folder contains `icon.png` or `logo.png`, it is embedded automatically
 unless the manifest provides an explicit value.

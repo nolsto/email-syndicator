@@ -57,7 +57,7 @@ class ManifestError(ConfigError):
 
 @dataclass(frozen=True)
 class FeedLink:
-    """One extra <link> element for the feed (beyond alternate + self)."""
+    """One feed-level <link> element from the manifest."""
 
     href: str
     rel: str = "alternate"

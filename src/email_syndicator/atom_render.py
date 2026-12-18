@@ -41,27 +41,67 @@ class MailFeed(feedgenerator.Atom1Feed):
     """Atom 1.0 generator implementing the Maildir -> Atom mapping."""
 
     def __init__(
-        self, *args, extra_links=(), icon=None, logo=None, list_url=None, **kwargs
+        self,
+        *args,
+        extra_links=(),
+        icon=None,
+        logo=None,
+        list_url=None,
+        manifest_alternate=False,
+        **kwargs,
     ):
         super().__init__(*args, **kwargs)
         self._extra_links = tuple(extra_links)
         self._icon = icon
         self._logo = logo
         self._list_url = list_url
+        self._manifest_alternate = manifest_alternate
 
     def add_root_elements(self, handler):
-        super().add_root_elements(handler)
+        handler.addQuickElement("title", self.feed["title"])
+        if not self._manifest_alternate:
+            handler.addQuickElement(
+                "link", "", {"rel": "alternate", "href": self.feed["link"]}
+            )
+        if self.feed["feed_url"] is not None:
+            handler.addQuickElement(
+                "link", "", {"rel": "self", "href": self.feed["feed_url"]}
+            )
+        handler.addQuickElement("id", self.feed["id"])
+        handler.addQuickElement(
+            "updated", feedgenerator.rfc3339_date(self.latest_post_date())
+        )
+        if self.feed["author_name"] is not None:
+            handler.startElement("author", {})
+            handler.addQuickElement("name", self.feed["author_name"])
+            if self.feed["author_email"] is not None:
+                handler.addQuickElement("email", self.feed["author_email"])
+            if self.feed["author_link"] is not None:
+                handler.addQuickElement("uri", self.feed["author_link"])
+            handler.endElement("author")
+        if self.feed["subtitle"] is not None:
+            handler.addQuickElement("subtitle", self.feed["subtitle"])
+        for cat in self.feed["categories"]:
+            handler.addQuickElement("category", "", {"term": cat})
+        if self.feed["feed_copyright"] is not None:
+            handler.addQuickElement("rights", self.feed["feed_copyright"])
         # Atom's feed content model is an xsd:all, so appending the harvested
         # link and manifest links / icon / logo after Django's defaults stays
         # schema-valid.
         if self._list_url is not None:
             # The title marks this link as the harvested one: later sync passes
             # read it back from the state file, while manifest links may use
-            # any rel/title without being mistaken for it.
+            # any rel/title without being mistaken for it. A manifest alternate
+            # takes over the alternate relation, so demote this link to related
+            # while keeping it identifiable for state persistence.
             handler.addQuickElement(
                 "link",
                 "",
-                {"rel": "alternate", "href": self._list_url, "title": LIST_URL_TITLE},
+                {
+                    "rel": "related" if self._manifest_alternate else "alternate",
+                    "href": self._list_url,
+                    "title": LIST_URL_TITLE,
+                },
             )
         for link in self._extra_links:
             attrs = {"rel": link.rel, "href": link.href}
@@ -202,6 +242,7 @@ def render_feed(
         icon=manifest.icon,
         logo=manifest.logo,
         list_url=list_url,
+        manifest_alternate=any(link.rel == "alternate" for link in manifest.links),
     )
     for entry in sorted(entries, key=lambda e: e.updated, reverse=True)[:limit]:
         feed.add_item(
