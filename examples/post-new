@@ -1,0 +1,9 @@
+#!/bin/sh
+# Example notmuch post-new hook for email-syndicator.
+# Copy to <database.path>/.notmuch/hooks/post-new (or database.hook_dir),
+# make it executable, and edit CONFIG or set EMAIL_SYNDICATOR_CONFIG.
+set -eu
+
+CONFIG="${EMAIL_SYNDICATOR_CONFIG:-/path/to/email-syndicator.toml}"
+
+exec email-syndicator -c "$CONFIG" sync --quiet

@@ -1,0 +1,233 @@
+# email-syndicator
+
+Turn Maildir folders into Atom 1.0 feeds collected in one OPML 2.0 index.
+
+`email-syndicator` reads a Maildir tree directly or queries an existing
+notmuch database, writes one dated feed file per folder to disk, and serves
+the feeds and OPML index with a small Django/nanodjango application. There is
+no database and no long-running process required for syncing.
+
+## Quick start
+
+Requirements:
+
+- Python 3.14 or newer
+- [`uv`](https://docs.astral.sh/uv/)
+- `notmuch` CLI only when using the notmuch engine
+
+Create a configuration file, for example `email-syndicator.toml`:
+
+```toml
+engine = "maildir"
+base_url = "http://127.0.0.1:8467"
+output_path = "/var/lib/email-syndicator"
+maildir_root = "/home/me/Mail"
+```
+
+Render the feeds, then start the server:
+
+```sh
+uv sync
+uv run email-syndicator -c email-syndicator.toml sync
+uv run email-syndicator -c email-syndicator.toml serve
+```
+
+Point an RSS/Atom reader at `http://127.0.0.1:8467/` or
+`http://127.0.0.1:8467/feeds.opml`.
+
+## Configuration
+
+Configuration is read from a TOML file passed with `-c`/`--config`. If no
+path is given, `EMAIL_SYNDICATOR_CONFIG` is used; there is no implicit config
+file search.
+
+Required keys:
+
+| Key | Description |
+| --- | --- |
+| `engine` | `"maildir"` or `"notmuch"` |
+| `base_url` | Absolute URL used for feed links and OPML entries; may include a subpath |
+| `output_path` | Directory where rendered feed state is written |
+
+Engine-specific keys:
+
+| Key | Description |
+| --- | --- |
+| `maildir_root` | Maildir root; required for `engine = "maildir"` |
+| `notmuch_database` | notmuch database directory; required for `engine = "notmuch"` |
+
+Optional keys:
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `entry_limit` | `50` | Maximum entries kept per feed |
+| `ignore` | none | Gitignore-style patterns for folders or messages to exclude |
+| `auth_user` | none | HTTP Basic username |
+| `auth_password` | none | HTTP Basic password; must be set together with `auth_user` |
+
+Path values may be relative to the current directory; they are resolved to
+absolute paths when configuration is loaded. `base_url` has any trailing
+slash removed.
+
+### Environment variables
+
+Every configuration field can be overridden with an environment variable
+using the `EMAIL_SYNDICATOR_` prefix. For example:
+
+```sh
+export EMAIL_SYNDICATOR_OUTPUT_PATH=/srv/email-syndicator
+export EMAIL_SYNDICATOR_ENTRY_LIMIT=100
+```
+
+`EMAIL_SYNDICATOR_IGNORE` is a comma-separated list and adds to any `ignore`
+entries already in the TOML file. Environment variables take precedence over
+TOML values.
+
+### notmuch example
+
+```toml
+engine = "notmuch"
+base_url = "http://127.0.0.1:8467"
+output_path = "/var/lib/email-syndicator"
+notmuch_database = "/home/me/Mail"
+```
+
+The notmuch engine queries the existing index; it never runs `notmuch new`.
+Run `notmuch new` yourself after delivering mail. To synchronize automatically,
+install the example `post-new` hook:
+
+```sh
+cp examples/post-new <database.path>/.notmuch/hooks/post-new
+chmod +x <database.path>/.notmuch/hooks/post-new
+```
+
+Edit the hook's fallback config path or set `EMAIL_SYNDICATOR_CONFIG` to an
+absolute path. The hook runs `email-syndicator -c "$CONFIG" sync --quiet`.
+
+## Commands
+
+```text
+email-syndicator [-c CONFIG] serve [--host HOST] [--port PORT]
+email-syndicator [-c CONFIG] sync  [--watch] [--quiet]
+email-syndicator [-c CONFIG] prune [--dry-run]
+```
+
+### `sync`
+
+Reads the mailbox, merges messages newer than the previous sync cutoff, and
+writes feeds only when their content changed.
+
+```sh
+uv run email-syndicator -c config.toml sync
+```
+
+- `--watch` keeps running and re-syncs after filesystem changes. Watch mode
+  supports Maildir only; with notmuch, use the `post-new` hook.
+- `--quiet` suppresses informational output. Warnings, errors, and
+  configuration failures still appear.
+
+### `prune`
+
+Removes rendered feed state whose source folder no longer exists.
+
+```sh
+uv run email-syndicator -c config.toml prune
+uv run email-syndicator -c config.toml prune --dry-run
+```
+
+Deleting messages does not remove entries from their feed; entries stay until
+evicted by `entry_limit` or a manifest's `limit`. Deleting a folder leaves its
+last feed on disk until `prune` is run. `sync` never removes feeds. Empty
+folders that still exist on disk keep their feeds.
+
+### `serve`
+
+```sh
+uv run email-syndicator -c config.toml serve --host 127.0.0.1 --port 8467
+```
+
+Routes:
+
+| Path | Content |
+| --- | --- |
+| `/` or `/feeds.opml` | OPML 2.0 index of all current feeds |
+| `/<slug>` or `/<slug>.xml` | Atom 1.0 feed for a folder |
+
+Nested folders use slash-separated slugs, for example `/lists/notmuch.xml`.
+Only `GET` and `HEAD` are allowed. Feeds and the OPML index support
+conditional requests (`ETag` and `Last-Modified`).
+
+### HTTP authentication
+
+Set both `auth_user` and `auth_password` to require HTTP Basic authentication
+on every route. Usernames cannot contain `:`. Passwords may contain `:`, but
+characters reserved in URLs should be percent-encoded when embedded in a URL,
+for example in a feed reader:
+
+```text
+http://reader:secret@127.0.0.1:8467/feeds.opml
+```
+
+Basic authentication is sent in clear text over plain HTTP. Run the service
+behind a TLS-terminating reverse proxy when exposing it beyond localhost.
+
+## Per-folder manifests
+
+An optional `feed.toml` in a Maildir folder customizes that folder's feed.
+The file sits beside the folder's `new/` and `cur/` directories and must have
+a `[feed]` table:
+
+```toml
+[feed]
+limit = 20
+categories = ["mailing-lists", "notmuch"]
+content = ["text/html", "text/plain"]
+links = [
+  "https://example.com/docs",
+  { href = "https://example.com/archive", rel = "related", title = "Archive" },
+]
+```
+
+Supported keys:
+
+| Key | Description |
+| --- | --- |
+| `limit` | Positive entry limit for this feed |
+| `categories` or `category` | One string or a list of feed categories |
+| `links` or `link` | URLs or `{ href, rel, title }` tables for extra feed links |
+| `content` | Body preference order: `"text/plain"` and/or `"text/html"` |
+| `icon` / `logo` | Base64-encoded PNG data |
+
+If a folder contains `icon.png` or `logo.png`, it is embedded automatically
+unless the manifest provides an explicit value.
+
+Manifest changes re-render the feed on the next sync. The `content` preference
+applies when messages are extracted, so changing it affects newly extracted
+entries; entries already in the feed keep their recorded body. Invalid
+manifests fail `sync` with a configuration error rather than being ignored.
+
+With the notmuch engine, set `maildir_root` as well if you want per-folder
+manifests to be read.
+
+## Feed behavior
+
+- Feeds are Atom 1.0; the OPML index is OPML 2.0.
+- Entries are ordered newest first.
+- History is append-only: a message deleted from the mailbox stays in its feed
+  until the feed limit evicts it.
+- Duplicate entry IDs are ignored.
+- Message bodies are emitted as `<content type="text">` or
+  `<content type="html">`.
+- A non-empty `List-Url` message header is harvested into a feed-level link.
+- Rendered state lives at
+  `output_path/feeds/<slug>/<YYYYMMDDTHHMMSSZ>.xml`.
+
+See `docs/architecture.txt` for the disk layout and internal pipeline details.
+
+## Development
+
+```sh
+uv sync
+uv run pytest
+ruff check src tests
+```

@@ -1,0 +1,227 @@
+"""Per-folder feed manifests: an optional feed.toml in a Maildir folder.
+
+A manifest amends one feed's rendering (entry limit, extra links,
+categories, icon/logo, body-type preference). Files named icon.png /
+logo.png in the same directory are picked up automatically; an explicit
+manifest key wins over the file. Both engines address feeds by
+Maildir-relative folder, so the manifest works for either; a notmuch
+setup without a maildir_root simply has none.
+
+Invalid manifests fail the sync loudly (ManifestError is a ConfigError,
+which the CLI reports as a one-line error and exit 2): a silently
+ignored manifest would make feed.toml edits no-op without saying so.
+
+All keys take effect at render time, so they apply to the whole feed
+immediately -- except ``content`` (the body-part preference), which
+takes effect when a message is extracted: entries already recorded in
+the dated state file keep the body they were extracted with until the
+state is rebuilt (delete the feed's dated file to force that).
+"""
+
+import base64
+import binascii
+import tomllib
+import warnings
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Self
+
+from .config import ConfigError
+from .models import MIMEType
+
+#: Feed-level manifest file, a sibling of the folder's new/cur leaves.
+MANIFEST_NAME = "feed.toml"
+
+_ICON_FILES = {"icon": "icon.png", "logo": "logo.png"}
+
+_KEYS = (
+    "limit",
+    "link",
+    "links",
+    "category",
+    "categories",
+    "icon",
+    "logo",
+    "content",
+)
+
+
+class ManifestError(ConfigError):
+    """An invalid per-folder feed manifest."""
+
+
+@dataclass(frozen=True)
+class FeedLink:
+    """One extra <link> element for the feed (beyond alternate + self)."""
+
+    href: str
+    rel: str = "alternate"
+    title: str | None = None
+
+
+@dataclass(frozen=True)
+class FeedManifest:
+    """Feed-level overrides from one folder's feed.toml (+ icon files).
+
+    All fields default to "no override"; an all-default manifest renders
+    the feed exactly as before manifests existed.
+    """
+
+    limit: int | None = None
+    links: tuple[FeedLink, ...] = ()
+    categories: tuple[str, ...] = ()
+    icon: str | None = None  # data: URI
+    logo: str | None = None  # data: URI
+    body_pref: tuple[MIMEType, ...] = tuple(MIMEType)
+
+    @classmethod
+    def load(cls, folder_dir: Path | None) -> Self:
+        """Build the manifest for one feed directory (None -> defaults)."""
+        if folder_dir is None or not folder_dir.is_dir():
+            return cls()
+        path = folder_dir / MANIFEST_NAME
+        table: dict = {}
+        if path.is_file():
+            try:
+                data = tomllib.loads(path.read_text(encoding="utf-8"))
+            except tomllib.TOMLDecodeError as e:
+                raise ManifestError(f"{path}: invalid TOML: {e}") from e
+            if not isinstance(data.get("feed"), dict):
+                raise ManifestError(f"{path}: missing [feed] table")
+            table = data["feed"]
+            unknown = set(table) - set(_KEYS)
+            if unknown:
+                warnings.warn(
+                    f"Ignoring unknown feed manifest keys in {path}: "
+                    f"{', '.join(sorted(unknown))}"
+                )
+        manifest = cls._from_table(table, path)
+        return cls._with_image_files(manifest, folder_dir)
+
+    @classmethod
+    def _from_table(cls, table: dict, path: Path) -> Self:
+        def one_of(singular: str, plural: str):
+            # Singular is shorthand for the plural; both at once is ambiguous.
+            if singular in table and plural in table:
+                raise ManifestError(
+                    f"{path}: use either '{singular}' or '{plural}', not both"
+                )
+            return table.get(singular, table.get(plural))
+
+        return cls(
+            limit=_validate_limit(table.get("limit"), path),
+            links=_validate_links(one_of("link", "links"), path),
+            categories=_validate_categories(one_of("category", "categories"), path),
+            icon=_validate_data_uri(table.get("icon"), "icon", path),
+            logo=_validate_data_uri(table.get("logo"), "logo", path),
+            body_pref=_validate_content(table.get("content"), path),
+        )
+
+    @classmethod
+    def _with_image_files(cls, manifest: Self, folder_dir: Path) -> Self:
+        """icon.png / logo.png fill in any image the manifest left unset."""
+        icon = manifest.icon or _image_data_uri(folder_dir / _ICON_FILES["icon"])
+        logo = manifest.logo or _image_data_uri(folder_dir / _ICON_FILES["logo"])
+        if icon == manifest.icon and logo == manifest.logo:
+            return manifest
+        return replace(manifest, icon=icon, logo=logo)
+
+
+def _fail(path: Path, problem: str) -> None:
+    raise ManifestError(f"{path}: {problem}")
+
+
+def _validate_limit(value: object, path: Path) -> int | None:
+    if value is None:
+        return None
+    # bool is an int subclass in Python; limit = true is a typo, not 1.
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        _fail(path, "'limit' must be a positive integer")
+    return value
+
+
+def _validate_links(value: object, path: Path) -> tuple[FeedLink, ...]:
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        _fail(path, "'links' must be a URL or a list of URLs and tables")
+    out: list[FeedLink] = []
+    for i, item in enumerate(value):
+        if isinstance(item, str):
+            if not item.strip():
+                _fail(path, f"links[{i}] is an empty URL")
+            out.append(FeedLink(href=item.strip()))
+        elif isinstance(item, dict):
+            href = item.get("href")
+            if not isinstance(href, str) or not href.strip():
+                _fail(path, f"links[{i}] needs an 'href' URL")
+            rel = item.get("rel", "alternate")
+            if not isinstance(rel, str) or not rel.strip():
+                _fail(path, f"links[{i}] 'rel' must be a non-empty string")
+            title = item.get("title")
+            if title is not None and not isinstance(title, str):
+                _fail(path, f"links[{i}] 'title' must be a string")
+            out.append(FeedLink(href=href.strip(), rel=rel.strip(), title=title))
+        else:
+            _fail(path, f"links[{i}] must be a URL or a {{href, rel, title}} table")
+    return tuple(out)
+
+
+def _validate_categories(value: object, path: Path) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        _fail(path, "'categories' must be a string or a list of strings")
+    out: list[str] = []
+    for i, item in enumerate(value):
+        if not isinstance(item, str) or not item.strip():
+            _fail(path, f"categories[{i}] must be a non-empty string")
+        out.append(item.strip())
+    return tuple(out)
+
+
+def _validate_data_uri(value: object, key: str, path: Path) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        _fail(path, f"'{key}' must be a base64-encoded string")
+    try:
+        base64.b64decode(value, validate=True)
+    except (binascii.Error, ValueError):
+        _fail(path, f"'{key}' is not valid base64")
+    return f"data:image/png;base64,{value}"
+
+
+def _validate_content(value: object, path: Path) -> tuple[MIMEType, ...]:
+    """Body-type preference order; default (text first) when unset."""
+    if value is None:
+        return tuple(MIMEType)
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list) or not value:
+        _fail(path, "'content' must be a type or a non-empty list of types")
+    out: list[MIMEType] = []
+    for item in value:
+        if not isinstance(item, str):
+            _fail(path, "'content' entries must be strings")
+        try:
+            ctype = MIMEType(item)
+        except ValueError:
+            _fail(
+                path,
+                f"'content' types must be 'text/plain' or 'text/html' (got {item!r})",
+            )
+        if ctype not in out:  # duplicates only restate the preference
+            out.append(ctype)
+    return tuple(out)
+
+
+def _image_data_uri(path: Path) -> str | None:
+    """A folder's icon.png / logo.png as a self-contained data: URI."""
+    if not path.is_file():
+        return None
+    return "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode()
