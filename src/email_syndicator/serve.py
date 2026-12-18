@@ -24,7 +24,11 @@ logger = logging.getLogger(__name__)
 
 def build_app(config: Config):
     """The nanodjango application serving config's output tree."""
-    views.configure(feeds_root(config), auth=config.basic_auth)
+    views.configure(
+        feeds_root(config),
+        auth=config.basic_auth,
+        embed_credentials=config.opml_embed_credentials,
+    )
     # APP_NAME pins the module label (launch context varies; default detection
     # is unreliable). DEBUG=False keeps error responses plain instead of
     # exposing debug URL patterns; STATIC_ROOT=None and empty STATICFILES_DIRS

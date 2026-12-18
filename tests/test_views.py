@@ -20,6 +20,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote
 
 import feedparser
 import pytest
@@ -122,6 +123,16 @@ def serve(tmp_path_factory: pytest.TempPathFactory) -> Iterator[ServeEnv]:
 def serve_auth(tmp_path_factory: pytest.TempPathFactory) -> Iterator[ServeEnv]:
     extra = f'auth_user = "{AUTH_USER}"\nauth_password = "{AUTH_PASSWORD}"\n'
     with _serve_env(tmp_path_factory, "serve-auth", extra_config=extra) as env:
+        yield env
+
+
+@pytest.fixture(scope="module")
+def serve_embed(tmp_path_factory: pytest.TempPathFactory) -> Iterator[ServeEnv]:
+    extra = (
+        f'auth_user = "{AUTH_USER}"\nauth_password = "{AUTH_PASSWORD}"\n'
+        "opml_embed_credentials = true\n"
+    )
+    with _serve_env(tmp_path_factory, "serve-embed", extra_config=extra) as env:
         yield env
 
 
@@ -485,6 +496,7 @@ def test_basic_auth_grants_access(serve_auth: ServeEnv) -> None:
     assert status == 200
     assert headers["Content-Type"] == "text/x-opml; charset=utf-8"
     assert b"inbox.xml" in body
+    assert not any("@" in o["xmlUrl"] for o in parse_opml(body))
 
     status, headers, body = get(serve_auth, "/inbox.xml", headers=auth)
     assert status == 200
@@ -539,6 +551,32 @@ def test_basic_auth_head_and_methods(serve_auth: ServeEnv) -> None:
     status, headers, body = http_request(serve_auth, "POST", "/inbox.xml", auth)
     assert status == 405
     assert headers["Allow"] == "GET, HEAD"
+
+
+@requires_curl
+def test_opml_embed_credentials_inserts_encoded_credentials(
+    serve_embed: ServeEnv, tmp_path: Path
+) -> None:
+    status, _, body = get(
+        serve_embed, "/feeds.opml", headers=basic_auth(AUTH_USER, AUTH_PASSWORD)
+    )
+    assert status == 200
+    userinfo = f"{AUTH_USER}:{quote(AUTH_PASSWORD, safe='')}@"
+    prefix = BASE_URL.replace("http://", f"http://{userinfo}")
+    urls = {o["xmlUrl"] for o in parse_opml(body)}
+    assert urls == {
+        prefix + "/inbox.xml",
+        prefix + "/lists/notmuch.xml",
+        prefix + "/archive/2024.xml",
+    }
+
+    # The embedded credentials must work as actual HTTP Basic credentials.
+    inbox_url = next(url for url in urls if url.endswith("/inbox.xml"))
+    local_base = serve_embed.base_http.replace("http://", f"http://{userinfo}")
+    local_url = inbox_url.replace(prefix, local_base)
+    status, feed_body = curl_get(local_url, tmp_path / "inbox.xml")
+    assert status == 200
+    assert b"<feed" in feed_body
 
 
 @requires_curl

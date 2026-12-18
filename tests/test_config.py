@@ -46,6 +46,7 @@ def test_full_maildir_config(tmp_path: Path, dirs):
     assert cfg.notmuch_database is None  # not required for the maildir engine
     assert cfg.entry_limit == 50
     assert cfg.ignore == ()
+    assert cfg.opml_embed_credentials is False
 
 
 def test_notmuch_config_needs_no_maildir_root(tmp_path: Path, dirs):
@@ -302,3 +303,34 @@ def test_auth_config_validation(tmp_path: Path, dirs, extra, match):
     body = VALID_MAILDIR.format(**dirs) + "\n" + extra
     with pytest.raises(ConfigError, match=match):
         load_config(write_cfg(tmp_path, body))
+
+
+def test_opml_embed_credentials_loads_and_env_overrides(
+    tmp_path: Path, dirs, monkeypatch
+):
+    body = VALID_MAILDIR.format(**dirs) + (
+        'auth_user = "reader"\nauth_password = "secret"\n'
+        "opml_embed_credentials = true\n"
+    )
+    cfg = load_config(write_cfg(tmp_path, body))
+    assert cfg.opml_embed_credentials is True
+
+    monkeypatch.setenv("EMAIL_SYNDICATOR_OPML_EMBED_CREDENTIALS", "false")
+    cfg = load_config(write_cfg(tmp_path, body))
+    assert cfg.opml_embed_credentials is False
+
+
+def test_opml_embed_credentials_requires_auth(tmp_path: Path, dirs):
+    body = VALID_MAILDIR.format(**dirs) + "opml_embed_credentials = true\n"
+    with pytest.raises(ConfigError, match="opml_embed_credentials requires"):
+        load_config(write_cfg(tmp_path, body))
+
+
+def test_opml_embed_credentials_must_be_boolean(tmp_path: Path, dirs, monkeypatch):
+    body = VALID_MAILDIR.format(**dirs) + "opml_embed_credentials = \"yes\"\n"
+    with pytest.raises(ConfigError, match="opml_embed_credentials"):
+        load_config(write_cfg(tmp_path, body))
+
+    monkeypatch.setenv("EMAIL_SYNDICATOR_OPML_EMBED_CREDENTIALS", "maybe")
+    with pytest.raises(ConfigError, match="opml_embed_credentials"):
+        load_config(write_cfg(tmp_path, VALID_MAILDIR.format(**dirs)))

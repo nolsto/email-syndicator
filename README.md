@@ -64,6 +64,7 @@ Optional keys:
 | `ignore` | none | Gitignore-style patterns for folders or messages to exclude |
 | `auth_user` | none | HTTP Basic username |
 | `auth_password` | none | HTTP Basic password; must be set together with `auth_user` |
+| `opml_embed_credentials` | `false` | Embed Basic auth credentials in OPML outline `xmlUrl`s; requires `auth_user` and `auth_password` |
 
 Path values may be relative to the current directory; they are resolved to
 absolute paths when configuration is loaded. `base_url` has any trailing
@@ -182,6 +183,11 @@ http://reader:secret@127.0.0.1:8467/feeds.opml
 
 Basic authentication is sent in clear text over plain HTTP. Run the service
 behind a TLS-terminating reverse proxy when exposing it beyond localhost.
+
+Some dynamic OPML consumers, such as FreshRSS, fetch the OPML with credentials
+from its URL but do not propagate those credentials to the feeds listed in the
+outlines. Set `opml_embed_credentials = true` to include the configured Basic
+credentials in each OPML outline's `xmlUrl`.
 
 ## Per-folder manifests
 

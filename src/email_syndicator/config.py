@@ -31,6 +31,7 @@ class TomlData(TypedDict, total=False):
     ignore: list[str]
     auth_user: str
     auth_password: str
+    opml_embed_credentials: bool
 
 
 class EnvData(TypedDict, total=False):
@@ -43,6 +44,7 @@ class EnvData(TypedDict, total=False):
     ignore: str
     auth_user: str
     auth_password: str
+    opml_embed_credentials: str
 
 
 class ConfigError(Exception):
@@ -61,6 +63,9 @@ class Config:
     # Optional HTTP Basic credentials; set together to require auth on serve.
     auth_user: str | None = None
     auth_password: str | None = field(default=None, repr=False)
+    # Opt-in for clients like FreshRSS dynamic OPML that cannot inherit Basic
+    # credentials from the OPML request URL into the outline feed URLs.
+    opml_embed_credentials: bool = False
     validate: dataclasses.InitVar[bool] = True
 
     @property
@@ -78,6 +83,10 @@ class Config:
                     validator(getattr(self, f.name))
             if (self.auth_user is None) != (self.auth_password is None):
                 raise ConfigError("auth_user and auth_password must be set together.")
+            if self.opml_embed_credentials and self.basic_auth is None:
+                raise ConfigError(
+                    "opml_embed_credentials requires auth_user and auth_password."
+                )
 
     def validate_engine(self, value: str):
         if value not in ("maildir", "notmuch"):
@@ -131,6 +140,10 @@ class Config:
             return
         if not isinstance(value, str) or not value:
             raise ConfigError("auth_password must be a non-empty string.")
+
+    def validate_opml_embed_credentials(self, value: bool):
+        if not isinstance(value, bool):
+            raise ConfigError("opml_embed_credentials must be a boolean.")
 
     def normalize(self) -> Self:
         return dataclasses.replace(
@@ -243,12 +256,25 @@ def _convert_ignore(value: object) -> tuple[str, ...]:
     return tuple(value)
 
 
+def _convert_opml_embed_credentials(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in ("true", "false"):
+            return normalized == "true"
+    raise ConfigError(
+        f"opml_embed_credentials must be a boolean, not {value!r}."
+    )
+
+
 _data_conversion = {
     "output_path": Path,
     "maildir_root": Path,
     "notmuch_database": Path,
     "entry_limit": _convert_entry_limit,
     "ignore": _convert_ignore,
+    "opml_embed_credentials": _convert_opml_embed_credentials,
 }
 
 

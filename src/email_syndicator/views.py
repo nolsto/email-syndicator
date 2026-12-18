@@ -22,6 +22,7 @@ import hmac
 from datetime import UTC, datetime
 from functools import wraps
 from pathlib import Path
+from urllib.parse import quote, urlsplit, urlunsplit
 
 from django.http import Http404, HttpResponse, HttpResponseServerError
 from django.shortcuts import redirect
@@ -70,16 +71,27 @@ class _FeedCache:
 
 _cache: _FeedCache | None = None
 _auth: tuple[bytes, bytes] | None = None
+_opml_userinfo: str | None = None
 
 
-def configure(root: Path, *, auth: tuple[str, str] | None = None) -> None:
+def configure(
+    root: Path,
+    *,
+    auth: tuple[str, str] | None = None,
+    embed_credentials: bool = False,
+) -> None:
     """Bind the module-level views to one rendered-feeds tree per process."""
-    global _cache, _auth
+    global _cache, _auth, _opml_userinfo
     _cache = _FeedCache(root)
     _auth = (
         None
         if auth is None
         else (auth[0].encode("utf-8"), auth[1].encode("utf-8"))
+    )
+    _opml_userinfo = (
+        f"{quote(auth[0], safe='')}:{quote(auth[1], safe='')}"
+        if embed_credentials and auth is not None
+        else None
     )
 
 
@@ -204,7 +216,11 @@ def _opml_etag(request) -> str:
     stamp_text = "\n".join(
         f"{rel}\0{name}\0{mtime}" for rel, name, mtime in _opml_stamps()
     )
-    return hashlib.sha256(stamp_text.encode()).hexdigest()
+    # The OPML body also depends on whether credentials are embedded, and that
+    # can change across restarts with unchanged feed state files.
+    return hashlib.sha256(
+        f"{_opml_userinfo or ''}\n{stamp_text}".encode()
+    ).hexdigest()
 
 
 def _opml_last_modified(request) -> datetime | None:
@@ -213,6 +229,18 @@ def _opml_last_modified(request) -> datetime | None:
         return None
     newest_ns = max(mtime for _, _, mtime in stamps)
     return datetime.fromtimestamp(newest_ns // 1_000_000_000, tz=UTC)
+
+
+def _credentialed_url(url: str, userinfo: str | None) -> str:
+    if userinfo is None:
+        return url
+    parts = urlsplit(url)
+    if not parts.scheme or not parts.netloc:
+        return url
+    host = parts.netloc.rpartition("@")[2]
+    return urlunsplit(
+        (parts.scheme, f"{userinfo}@{host}", parts.path, parts.query, parts.fragment)
+    )
 
 
 def _opml_outlines(cache: _FeedCache) -> list[Outline]:
@@ -228,7 +256,12 @@ def _opml_outlines(cache: _FeedCache) -> list[Outline]:
             state = FeedState.from_file(state_path)
         except OSError:
             continue  # vanished mid-read (sync replacing it): not a feed yet
-        outlines.append(Outline(text=state.title, xml_url=state.xml_url))
+        outlines.append(
+            Outline(
+                text=state.title,
+                xml_url=_credentialed_url(state.xml_url, _opml_userinfo),
+            )
+        )
     return outlines
 
 
