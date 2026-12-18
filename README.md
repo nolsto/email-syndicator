@@ -62,6 +62,7 @@ Optional keys:
 | --- | --- | --- |
 | `entry_limit` | `50` | Maximum entries kept per feed |
 | `ignore` | none | Gitignore-style patterns for folders or messages to exclude |
+| `content` | `["text/plain", "text/html"]` | Default body preference order; a folder's `feed.toml` overrides it |
 | `auth_user` | none | HTTP Basic username |
 | `auth_password` | none | HTTP Basic password; must be set together with `auth_user` |
 | `opml_embed_credentials` | `false` | Embed Basic auth credentials in OPML outline `xmlUrl`s; requires `auth_user` and `auth_password` |
@@ -78,6 +79,7 @@ using the `EMAIL_SYNDICATOR_` prefix. For example:
 ```sh
 export EMAIL_SYNDICATOR_OUTPUT_PATH=/srv/email-syndicator
 export EMAIL_SYNDICATOR_ENTRY_LIMIT=100
+export EMAIL_SYNDICATOR_CONTENT=text/html,text/plain
 ```
 
 `EMAIL_SYNDICATOR_IGNORE` is a comma-separated list and adds to any `ignore`
@@ -213,16 +215,18 @@ Supported keys:
 | `limit` | Positive entry limit for this feed |
 | `categories` or `category` | One string or a list of feed categories |
 | `links` or `link` | URLs or `{ href, rel, title }` tables for extra feed links |
-| `content` | Body preference order: `"text/plain"` and/or `"text/html"` |
+| `content` | Body preference order override: `"text/plain"` and/or `"text/html"` |
 | `icon` / `logo` | Base64-encoded PNG data |
 
 If a folder contains `icon.png` or `logo.png`, it is embedded automatically
 unless the manifest provides an explicit value.
 
-Manifest changes re-render the feed on the next sync. The `content` preference
-applies when messages are extracted, so changing it affects newly extracted
-entries; entries already in the feed keep their recorded body. Invalid
-manifests fail `sync` with a configuration error rather than being ignored.
+Manifest changes re-render the feed on the next sync. A manifest's `content`
+key overrides the global `content` setting for that folder. The `content`
+preference applies when messages are extracted, so changing it (globally or per
+folder) affects newly extracted entries; entries already in the feed keep their
+recorded body. Invalid manifests fail `sync` with a configuration error rather
+than being ignored.
 
 With the notmuch engine, set `maildir_root` if the mail tree differs from the
 notmuch database path, and to enable per-folder manifests.

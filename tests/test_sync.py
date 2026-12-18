@@ -20,6 +20,7 @@ import email_syndicator.prune as prune_module
 import email_syndicator.sync as sync_module
 from email_syndicator.config import Config
 from email_syndicator.manifest import ManifestError
+from email_syndicator.models import MIMEType
 
 PNG_BYTES = b"\x89PNG\r\n\x1a\nfake-png"
 
@@ -752,6 +753,63 @@ def test_manifest_content_preference_applies_to_new_entries(
     xml = feed_text(tmp_path, "inbox")
     assert body_type(xml, "pref-2@example.com") == "html"  # new entry: html wins
     assert body_type(xml, "pref-1@example.com") == "text"  # old entry: unchanged
+
+
+def test_global_content_preference_and_manifest_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import xml.etree.ElementTree as ET
+
+    def body_type(xml: str, entry_id: str) -> str:
+        ns = "{http://www.w3.org/2005/Atom}"
+        for entry in ET.fromstring(xml).findall(f"{ns}entry"):
+            if entry.findtext(f"{ns}id") == entry_id:
+                return entry.find(f"{ns}content").get("type")
+        raise AssertionError(f"no entry {entry_id!r}")
+
+    multipart = (
+        b"MIME-Version: 1.0\r\n"
+        b"Content-Type: multipart/alternative; boundary=bb\r\n"
+        b"Message-ID: <global-pref-1@example.com>\r\n"
+        b"From: Alice Example <alice@example.com>\r\n"
+        b"Date: Mon, 13 Jan 2025 12:00:00 +0000\r\n"
+        b"Subject: both parts\r\n"
+        b"\r\n"
+        b"--bb\r\n"
+        b"Content-Type: text/plain\r\n"
+        b"\r\n"
+        b"the plain part\r\n"
+        b"--bb\r\n"
+        b"Content-Type: text/html\r\n"
+        b"\r\n"
+        b"<b>the html part</b>\r\n"
+        b"--bb--\r\n"
+    )
+
+    root = make_mailbox(tmp_path)
+    config = make_config(
+        tmp_path, root, content=(MIMEType.HTML, MIMEType.TEXT)
+    )
+    pin_clock(monkeypatch, T0)
+    assert sync_module.run_sync(config) == 3
+
+    deliver(root, "m1.eml", multipart, T0 + timedelta(hours=1))
+    pin_clock(monkeypatch, T0 + timedelta(hours=1))
+    assert sync_module.run_sync(config) == 1
+    assert body_type(
+        feed_text(tmp_path, "inbox"), "global-pref-1@example.com"
+    ) == "html"
+
+    (root / "INBOX" / "feed.toml").write_text(
+        '[feed]\ncontent = "text/plain"\n'
+    )
+    multipart2 = multipart.replace(b"global-pref-1", b"global-pref-2")
+    deliver(root, "m2.eml", multipart2, T0 + timedelta(hours=2))
+    pin_clock(monkeypatch, T0 + timedelta(hours=2))
+    assert sync_module.run_sync(config) == 1
+    xml = feed_text(tmp_path, "inbox")
+    assert body_type(xml, "global-pref-1@example.com") == "html"
+    assert body_type(xml, "global-pref-2@example.com") == "text"
 
 
 def test_invalid_manifest_fails_the_sync(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

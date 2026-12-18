@@ -174,6 +174,13 @@ def test_logo_file_and_key(tmp_path: Path) -> None:
     assert FeedManifest.load(folder).logo == "data:image/png;base64," + b64encode(b"x").decode()
 
 
+def test_content_unset_inherits_global(tmp_path: Path) -> None:
+    assert FeedManifest().body_pref is None
+    folder = tmp_path / "Work"
+    write_manifest(folder, "[feed]\n")
+    assert FeedManifest.load(folder).body_pref is None
+
+
 def test_content_singular_and_plural(tmp_path: Path) -> None:
     folder = tmp_path / "A"
     write_manifest(folder, '[feed]\ncontent = "text/html"\n')

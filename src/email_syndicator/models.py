@@ -37,6 +37,30 @@ class MIMEType(StrEnum):
             return cls.TEXT
         return cls(ct)
 
+    @classmethod
+    def parse_preference(cls, value: object) -> tuple[Self, ...]:
+        """Parse a content preference string or list into unique MIME types."""
+        if isinstance(value, str):
+            values: list[object] = [value]
+        elif isinstance(value, list) and value:
+            values = value
+        else:
+            raise ValueError("content must be a type or a non-empty list of types")
+        out: list[Self] = []
+        for item in values:
+            if not isinstance(item, str):
+                raise TypeError("content entries must be strings")
+            try:
+                ctype = cls(item)
+            except ValueError:
+                raise ValueError(
+                    "content types must be 'text/plain' or 'text/html' "
+                    f"(got {item!r})"
+                ) from None
+            if ctype not in out:
+                out.append(ctype)
+        return tuple(out)
+
 
 @dataclass(frozen=True)
 class Author:
@@ -80,8 +104,8 @@ class Body:
     ) -> Body:
         """Pick the best body of a (possibly multipart) message.
 
-        ``prefer`` orders candidate types per feed manifest; non-text parts are
-        ignored and whitespace is trimmed off the trailing end for stable output.
+        ``prefer`` orders candidate body types; non-text parts are ignored and
+        whitespace is trimmed off the trailing end for stable output.
         """
         candidates: list[tuple[MIMEType, str]] = []
 
@@ -134,7 +158,7 @@ class Entry:
 
         ``folder`` is the normalized feed folder (see normalize_folder); it and
         the filename anchor the fallback id so both engines agree on identity.
-        ``body_pref`` orders candidate body types (per feed manifest).
+        ``body_pref`` orders candidate body types.
         """
         parser = BytesParser(policy=email.policy.default)
         msg = parser.parsebytes(path.read_bytes())

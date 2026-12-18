@@ -72,7 +72,7 @@ class FeedManifest:
     categories: tuple[str, ...] = ()
     icon: str | None = None  # data: URI
     logo: str | None = None  # data: URI
-    body_pref: tuple[MIMEType, ...] = tuple(MIMEType)
+    body_pref: tuple[MIMEType, ...] | None = None
 
     @classmethod
     def load(cls, folder_dir: Path | None) -> Self:
@@ -196,28 +196,16 @@ def _validate_data_uri(value: object, key: str, path: Path) -> str | None:
     return f"data:image/png;base64,{value}"
 
 
-def _validate_content(value: object, path: Path) -> tuple[MIMEType, ...]:
-    """Body-type preference order; default (text first) when unset."""
+def _validate_content(
+    value: object, path: Path
+) -> tuple[MIMEType, ...] | None:
+    """Body-type preference override; None inherits the global config."""
     if value is None:
-        return tuple(MIMEType)
-    if isinstance(value, str):
-        value = [value]
-    if not isinstance(value, list) or not value:
-        _fail(path, "'content' must be a type or a non-empty list of types")
-    out: list[MIMEType] = []
-    for item in value:
-        if not isinstance(item, str):
-            _fail(path, "'content' entries must be strings")
-        try:
-            ctype = MIMEType(item)
-        except ValueError:
-            _fail(
-                path,
-                f"'content' types must be 'text/plain' or 'text/html' (got {item!r})",
-            )
-        if ctype not in out:  # duplicates only restate the preference
-            out.append(ctype)
-    return tuple(out)
+        return None
+    try:
+        return MIMEType.parse_preference(value)
+    except (TypeError, ValueError) as e:
+        _fail(path, str(e))
 
 
 def _image_data_uri(path: Path) -> str | None:

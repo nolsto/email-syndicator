@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from email_syndicator.config import ConfigError, load_config
+from email_syndicator.models import MIMEType
 
 
 def write_cfg(tmp_path: Path, body: str) -> Path:
@@ -46,6 +47,7 @@ def test_full_maildir_config(tmp_path: Path, dirs):
     assert cfg.notmuch_database is None  # not required for the maildir engine
     assert cfg.entry_limit == 50
     assert cfg.ignore == ()
+    assert cfg.content == (MIMEType.TEXT, MIMEType.HTML)
     assert cfg.opml_embed_credentials is False
 
 
@@ -324,6 +326,45 @@ def test_opml_embed_credentials_requires_auth(tmp_path: Path, dirs):
     body = VALID_MAILDIR.format(**dirs) + "opml_embed_credentials = true\n"
     with pytest.raises(ConfigError, match="opml_embed_credentials requires"):
         load_config(write_cfg(tmp_path, body))
+
+
+def test_content_loads_from_toml_and_env_overrides(
+    tmp_path: Path, dirs, monkeypatch
+):
+    base = VALID_MAILDIR.format(**dirs)
+    cfg = load_config(
+        write_cfg(tmp_path, base + '\ncontent = "text/html"\n')
+    )
+    assert cfg.content == (MIMEType.HTML,)
+
+    cfg = load_config(
+        write_cfg(
+            tmp_path,
+            base + '\ncontent = ["text/plain", "text/html", "text/html"]\n',
+        )
+    )
+    assert cfg.content == (MIMEType.TEXT, MIMEType.HTML)
+
+    body = base + '\ncontent = ["text/plain", "text/html"]\n'
+    monkeypatch.setenv("EMAIL_SYNDICATOR_CONTENT", " text/html , text/plain ")
+    cfg = load_config(write_cfg(tmp_path, body))
+    assert cfg.content == (MIMEType.HTML, MIMEType.TEXT)
+
+
+def test_content_config_validation(tmp_path: Path, dirs, monkeypatch):
+    base = VALID_MAILDIR.format(**dirs)
+    for extra in (
+        "content = []\n",
+        "content = 5\n",
+        'content = "text/x-markdown"\n',
+        'content = ["text/plain", 42]\n',
+    ):
+        with pytest.raises(ConfigError, match="content"):
+            load_config(write_cfg(tmp_path, base + extra))
+
+    monkeypatch.setenv("EMAIL_SYNDICATOR_CONTENT", "text/x-markdown")
+    with pytest.raises(ConfigError, match="content"):
+        load_config(write_cfg(tmp_path, base))
 
 
 def test_opml_embed_credentials_must_be_boolean(tmp_path: Path, dirs, monkeypatch):

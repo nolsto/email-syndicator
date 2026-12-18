@@ -138,8 +138,11 @@ def _sync_feed(
     kept = list(state.entries) if state else []
     previous_list_url = state.list_url if state else None
     merged, seen = kept, {entry.id for entry in kept}
+    body_pref = (
+        manifest.body_pref if manifest.body_pref is not None else config.content
+    )
     for path in fresh:  # engine order (sorted by path) becomes feed order on ties
-        entry = Entry.from_file(path, folder, body_pref=manifest.body_pref)
+        entry = Entry.from_file(path, folder, body_pref=body_pref)
         if entry.id not in seen:  # append-only: a recorded id keeps its first entry
             merged.append(entry)
             seen.add(entry.id)

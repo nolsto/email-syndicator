@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Literal, Self, TypedDict, cast
 from urllib.parse import urlsplit
 
+from .models import MIMEType
 from .util import abs_path
 
 ENV_PREFIX = "EMAIL_SYNDICATOR_"
@@ -32,6 +33,7 @@ class TomlData(TypedDict, total=False):
     auth_user: str
     auth_password: str
     opml_embed_credentials: bool
+    content: str | list[str]
 
 
 class EnvData(TypedDict, total=False):
@@ -45,6 +47,7 @@ class EnvData(TypedDict, total=False):
     auth_user: str
     auth_password: str
     opml_embed_credentials: str
+    content: str
 
 
 class ConfigError(Exception):
@@ -60,6 +63,7 @@ class Config:
     maildir_root: Path | None = None
     notmuch_database: Path | None = None
     ignore: tuple[str, ...] = field(default_factory=tuple)
+    content: tuple[MIMEType, ...] = tuple(MIMEType)
     # Optional HTTP Basic credentials; set together to require auth on serve.
     auth_user: str | None = None
     auth_password: str | None = field(default=None, repr=False)
@@ -144,6 +148,12 @@ class Config:
     def validate_opml_embed_credentials(self, value: bool):
         if not isinstance(value, bool):
             raise ConfigError("opml_embed_credentials must be a boolean.")
+
+    def validate_content(self, value: tuple[MIMEType, ...]):
+        if not value or not all(isinstance(t, MIMEType) for t in value):
+            raise ConfigError(
+                "content must be 'text/plain' and/or 'text/html'."
+            )
 
     def normalize(self) -> Self:
         return dataclasses.replace(
@@ -268,6 +278,15 @@ def _convert_opml_embed_credentials(value: object) -> bool:
     )
 
 
+def _convert_content(value: object) -> tuple[MIMEType, ...]:
+    if isinstance(value, str):
+        value = [part.strip() for part in value.split(",") if part.strip()]
+    try:
+        return MIMEType.parse_preference(value)
+    except (TypeError, ValueError) as e:
+        raise ConfigError(str(e)) from None
+
+
 _data_conversion = {
     "output_path": Path,
     "maildir_root": Path,
@@ -275,6 +294,7 @@ _data_conversion = {
     "entry_limit": _convert_entry_limit,
     "ignore": _convert_ignore,
     "opml_embed_credentials": _convert_opml_embed_credentials,
+    "content": _convert_content,
 }
 
 
