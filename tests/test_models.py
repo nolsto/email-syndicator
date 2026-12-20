@@ -10,7 +10,15 @@ from pathlib import Path
 import pytest
 from maildir_fixture import make_maildir
 
-from email_syndicator.models import Author, Body, Entry, MIMEType
+from email_syndicator.models import (
+    Author,
+    Body,
+    Entry,
+    Header,
+    Link,
+    MIMEType,
+    Scope,
+)
 from email_syndicator.util import normalize_folder
 
 
@@ -124,9 +132,8 @@ def test_entry_list_url_header_strips_brackets(tmp_path: Path):
         b"Subject: s\r\n\r\nbody\r\n"
     )
     path, _ = make_maildir(tmp_path, raw=raw)
-    assert (
-        Entry.from_file(path, "INBOX").list_url
-        == "https://lists.example.com/archive"
+    assert Entry.from_file(path, "INBOX").metadata.links == (
+        Link(Header("List-Url"), "https://lists.example.com/archive", Scope.FEED, "alternate"),
     )
 
 
@@ -137,15 +144,14 @@ def test_entry_list_url_tolerates_bare_url_and_empty_headers(tmp_path: Path):
         b"Subject: s\r\n\r\nbody\r\n"
     )
     path, _ = make_maildir(tmp_path, raw=raw)
-    assert (
-        Entry.from_file(path, "INBOX").list_url
-        == "https://lists.example.com/plain"
+    assert Entry.from_file(path, "INBOX").metadata.links == (
+        Link(Header("List-Url"), "https://lists.example.com/plain", Scope.FEED, "alternate"),
     )
 
 
-def test_entry_list_url_absent_is_none(tmp_path: Path):
+def test_entry_list_url_absent_is_empty(tmp_path: Path):
     path, _ = make_maildir(tmp_path, raw=b"Subject: s\r\n\r\nbody\r\n")
-    assert Entry.from_file(path, "INBOX").list_url is None
+    assert Entry.from_file(path, "INBOX").metadata.links == ()
 
 
 def test_entry_tolerates_empty_and_bare_body_files(tmp_path: Path):

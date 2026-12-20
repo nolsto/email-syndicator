@@ -223,6 +223,8 @@ Supported keys:
 | `content` | Body preference order override: `"text/plain"` and/or `"text/html"` |
 | `entry_link_pattern` | Shorthand regex for an `alternate` entry link |
 | `entry_link_patterns` | Table mapping link relations (`alternate`, `related`, `self`, `enclosure`, `via`) to a regex or list of regexes |
+| `entry_link_header` | Shorthand message header name for an `alternate` entry link |
+| `entry_link_headers` | Table mapping link relations (`alternate`, `related`, `self`, `enclosure`, `via`) to message header names |
 | `icon` / `logo` | Base64-encoded PNG data |
 
 Every feed has one primary `<link rel="alternate">`, which defaults to
@@ -235,6 +237,8 @@ Every feed has one primary `<link rel="alternate">`, which defaults to
   `rel="alternate"`. When a manifest supplies an `alternate`, the `List-Url`
   link is emitted as `rel="related"` instead. This keeps a single alternate
   link while preserving `List-Url` in feed state.
+- Other harvested `List-*` headers (`List-Archive`, `List-Help`, `List-Post`,
+  `List-Subscribe`, `List-Owner`) use `rel="related"`.
 
 If a Maildir folder contains `icon.png` or `logo.png`, it is embedded
 automatically as a base64 `data:image/png;base64,...` URI in the feed's
@@ -278,6 +282,28 @@ the same relation. If no URL matches, that link is simply omitted. Because
 patterns run at render time, editing them rewrites the feed without rebuilding
 state.
 
+Entry link headers harvest per-entry links from message headers:
+
+```toml
+[feed.entry_link_headers]
+alternate = "X-Newsletter"
+related = "X-Discussion"
+```
+
+`entry_link_header` is shorthand for `entry_link_headers.alternate` and must
+not be combined with `entry_link_headers.alternate`. Header names are matched
+case-insensitively. A header may supply multiple `http`/`https` URLs
+(angle-bracketed or bare); missing, empty, and non-HTTP values are ignored.
+Header-sourced links are emitted with `title` set to the header name; links
+from body patterns have no `title`. The same single-vs-repeatable relation
+rules apply as for patterns.
+
+For each relation, header links take precedence; body patterns are used only
+when the header supplies no link for that relation. Header harvesting runs
+when messages are extracted, like `content`: changing header rules affects
+newly extracted entries, while entries already recorded in feed state keep
+their harvested links until the state is rebuilt.
+
 ## Feed behavior
 
 - Feeds are Atom 1.0; the OPML index is OPML 2.0.
@@ -287,7 +313,22 @@ state.
 - Duplicate entry IDs are ignored.
 - Message bodies are emitted as `<content type="text">` or
   `<content type="html">`.
-- A non-empty `List-Url` message header is harvested into a feed-level link.
+- Entry categories are extracted from `Keywords` headers as comma-separated
+  phrases (quoted commas and escapes are respected, duplicates removed) and
+  emitted as entry-level `<category term="..."/>` elements.
+- Entry language is emitted as `<content xml:lang="...">`. When the selected
+  body is HTML, a valid `<html lang>` (or `xml:lang`) attribute wins; otherwise
+  the first valid tag in `Content-Language` headers is used.
+- List headers (`List-Url` plus RFC 2369 `List-Archive`, `List-Help`,
+  `List-Post`, `List-Subscribe`, `List-Owner`) are harvested into feed-level
+  `<link>` elements titled with the header name. Multiple `http`/`https` URLs
+  in a header are preserved; other schemes and `List-Post: NO` are ignored.
+  Each header independently takes its value from the newest message that
+  supplies it, falling back to the previous feed state if newer messages omit
+  it. Recipient-specific `List-Unsubscribe` headers are never harvested.
+- Categories and language are captured when messages are extracted; changing
+  `content` preference or header-derived values affects newly extracted
+  entries until feed state is rebuilt.
 - Rendered state lives at
   `output_path/feeds/<slug>/<YYYYMMDDTHHMMSSZ>.xml`.
 

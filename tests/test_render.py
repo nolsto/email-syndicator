@@ -17,19 +17,30 @@ from email_syndicator.atom_render import (
     write_feed,
 )
 from email_syndicator.config import Config
-from email_syndicator.manifest import EntryLinkPattern, FeedLink, FeedManifest
+from email_syndicator.manifest import FeedLink, FeedManifest
 from email_syndicator.models import (
     Author,
     Body,
+    Category,
     Entry,
+    EntryLinkPattern,
     FeedMeta,
     FeedState,
+    Header,
+    Language,
+    Link,
+    Metadata,
     MIMEType,
+    Scope,
     UnreadableFeedState,
 )
 from email_syndicator.opml import Outline, render_opml
 
 SYNC_TIME = datetime(2025, 1, 13, 12, 0, tzinfo=UTC)
+
+
+def feed_link(name: str, href: str, rel: str = "related") -> Link:
+    return Link(Header(name), href, Scope.FEED, rel)
 
 
 def make_config(tmp_path: Path, entry_limit: int = 50) -> Config:
@@ -50,6 +61,7 @@ def make_entry(
     published: datetime | None = None,
     body: Body | None = None,
     author: Author | None = None,
+    metadata: Metadata | None = None,
 ) -> Entry:
     return Entry(
         id=entry_id,
@@ -58,6 +70,7 @@ def make_entry(
         published=published,
         updated=updated,
         body=body or Body(mime_type=MIMEType.TEXT, text="plain body line one"),
+        metadata=metadata or Metadata(),
     )
 
 
@@ -86,6 +99,36 @@ def test_feed_url_uses_nested_slug():
     assert feed_url(make_config(Path("/tmp")), "Lists/notmuch") == (
         "http://feeds.example.com/lists/notmuch.xml"
     )
+
+
+def test_render_entry_categories_and_content_language_round_trip(tmp_path: Path):
+    entry = make_entry(
+        "cat-lang@example.com",
+        metadata=Metadata(
+            categories=(Category("alpha"), Category("beta")),
+            language=Language("en-US"),
+        ),
+    )
+
+    xml = render_feed(make_config(tmp_path), "INBOX", [entry], updated=SYNC_TIME)
+    root = ET.fromstring(xml)
+    entry_el = root.find("{http://www.w3.org/2005/Atom}entry")
+    assert entry_el is not None
+    cats = [
+        el.get("term")
+        for el in entry_el.findall("{http://www.w3.org/2005/Atom}category")
+    ]
+    assert cats == ["alpha", "beta"]
+    content_el = entry_el.find("{http://www.w3.org/2005/Atom}content")
+    assert content_el is not None
+    assert content_el.get("{http://www.w3.org/XML/1998/namespace}lang") == "en-US"
+    assert entry_el.get("{http://www.w3.org/XML/1998/namespace}lang") is None
+
+    parsed = feedparser.parse(xml)
+    assert not parsed.bozo
+    item = parsed.entries[0]
+    assert [tag["term"] for tag in item.tags] == ["alpha", "beta"]
+    assert item.content[0].language == "en-US"
 
 
 def test_render_feed_round_trip_from_real_file(tmp_path: Path):
@@ -185,7 +228,9 @@ def test_render_feed_emits_harvested_list_url_link(tmp_path: Path):
         manifest=FeedManifest(
             links=(FeedLink(href="https://lists.example.com/manifest"),)
         ),
-        list_url="https://lists.example.com/archive",
+        feed_metadata=Metadata(
+            links=(feed_link("List-Url", "https://lists.example.com/archive", "alternate"),)
+        ),
     )
     parsed = feedparser.parse(xml)
     assert not parsed.bozo
@@ -214,7 +259,9 @@ def test_render_feed_emits_harvested_list_url_link(tmp_path: Path):
         "INBOX",
         [make_entry("id-x")],
         updated=SYNC_TIME,
-        list_url="https://lists.example.com/archive",
+        feed_metadata=Metadata(
+            links=(feed_link("List-Url", "https://lists.example.com/archive", "alternate"),)
+        ),
     )
     harvested_no_manifest = [
         link
@@ -226,6 +273,33 @@ def test_render_feed_emits_harvested_list_url_link(tmp_path: Path):
     ]
 
 
+def test_manifest_alternate_only_demotes_list_url(tmp_path: Path):
+    xml = render_feed(
+        make_config(tmp_path),
+        "INBOX",
+        [make_entry("id-x")],
+        updated=SYNC_TIME,
+        manifest=FeedManifest(
+            links=(FeedLink(href="https://lists.example.com/manifest"),)
+        ),
+        feed_metadata=Metadata(
+            links=(
+                feed_link("List-Url", "https://lists.example.com/url", "alternate"),
+                feed_link("List-Archive", "https://lists.example.com/archive"),
+            )
+        ),
+    )
+    links = {
+        link["title"]: (link["rel"], link["href"])
+        for link in feedparser.parse(xml).feed.links
+        if link.get("title") in {"List-Url", "List-Archive"}
+    }
+    assert links == {
+        "List-Url": ("related", "https://lists.example.com/url"),
+        "List-Archive": ("related", "https://lists.example.com/archive"),
+    }
+
+
 def test_entry_fields_round_trip(tmp_path: Path):
     entry = make_entry(
         "id-x",
@@ -234,6 +308,16 @@ def test_entry_fields_round_trip(tmp_path: Path):
         updated=SYNC_TIME,
         body=Body(mime_type=MIMEType.HTML, text="<b>hi &amp; bye</b>"),
         author=Author(name="Alice & Bob", email="a@example.com"),
+        metadata=Metadata(
+            links=(
+                Link(
+                    Header("X-Newsletter"),
+                    "https://example.com/newsletter",
+                    Scope.ENTRY,
+                    "alternate",
+                ),
+            )
+        ),
     )
 
     xml = render_feed(make_config(tmp_path), "INBOX", [entry], updated=SYNC_TIME)
@@ -326,13 +410,28 @@ def test_feed_state_round_trips_rendered_file(tmp_path: Path):
         updated=SYNC_TIME,
         body=Body(mime_type=MIMEType.HTML, text="<b>hi &amp; bye</b>"),
         author=Author(name="Alice & Bob", email="a@example.com"),
+        metadata=Metadata(
+            links=(
+                Link(
+                    Header("X-Newsletter"),
+                    "https://example.com/newsletter",
+                    Scope.ENTRY,
+                    "alternate",
+                ),
+            )
+        ),
     )
     xml = render_feed(
         config,
         "INBOX",
         [entry],
         updated=SYNC_TIME,
-        list_url="https://lists.example.com/archive",
+        feed_metadata=Metadata(
+            links=(
+                feed_link("List-Url", "https://lists.example.com/one", "alternate"),
+                feed_link("List-Archive", "https://lists.example.com/archive"),
+            )
+        ),
     )
     path = write_feed(config, "INBOX", xml, now=SYNC_TIME)
 
@@ -341,7 +440,10 @@ def test_feed_state_round_trips_rendered_file(tmp_path: Path):
     assert state.raw == path.read_bytes()
     assert state.title == "INBOX"
     assert state.xml_url == "http://feeds.example.com/inbox.xml"
-    assert state.list_url == "https://lists.example.com/archive"
+    assert state.metadata.links == (
+        feed_link("List-Url", "https://lists.example.com/one", "alternate"),
+        feed_link("List-Archive", "https://lists.example.com/archive"),
+    )
     assert state.entries == (
         Entry(
             id="id-x",
@@ -350,6 +452,16 @@ def test_feed_state_round_trips_rendered_file(tmp_path: Path):
             published=SYNC_TIME - timedelta(days=1),
             updated=SYNC_TIME,
             body=Body(mime_type=MIMEType.HTML, text="<b>hi &amp; bye</b>"),
+            metadata=Metadata(
+                links=(
+                    Link(
+                        Header("X-Newsletter"),
+                        "https://example.com/newsletter",
+                        Scope.ENTRY,
+                        "alternate",
+                    ),
+                )
+            ),
         ),
     )
 
@@ -550,6 +662,85 @@ def test_entry_link_single_relations_use_first_matching_pattern(tmp_path: Path):
     assert entry_link_attrs(xml) == [
         ("alternate", "https://example.com/one"),
         ("self", "https://example.com/self"),
+    ]
+
+
+def entry_link_details(xml: str) -> list[tuple[str, str, str | None]]:
+    entry = ET.fromstring(xml).find("{http://www.w3.org/2005/Atom}entry")
+    assert entry is not None
+    return [
+        (
+            link.attrib["rel"],
+            link.attrib["href"],
+            link.attrib.get("title"),
+        )
+        for link in entry.findall("{http://www.w3.org/2005/Atom}link")
+    ]
+
+
+def test_entry_header_link_rendered_with_title_and_feed_links_not_leaked(
+    tmp_path: Path,
+):
+    config = make_config(tmp_path)
+    entry = make_entry(
+        "id-header-link",
+        metadata=Metadata(
+            links=(
+                feed_link("List-Url", "https://lists.example.com/url", "alternate"),
+                Link(
+                    Header("X-Newsletter"),
+                    "https://example.com/newsletter",
+                    Scope.ENTRY,
+                    "alternate",
+                ),
+            )
+        ),
+    )
+    xml = render_feed(config, "INBOX", [entry], updated=SYNC_TIME)
+
+    assert entry_link_details(xml) == [
+        (
+            "alternate",
+            "https://example.com/newsletter",
+            "X-Newsletter",
+        )
+    ]
+
+
+def test_entry_header_link_wins_per_relation_with_body_fallback(tmp_path: Path):
+    config = make_config(tmp_path)
+    entry = make_entry(
+        "id-header-fallback",
+        body=Body(
+            mime_type=MIMEType.TEXT,
+            text=(
+                "alt https://body.example/alternate "
+                "rel https://body.example/related "
+                "via https://body.example/via"
+            ),
+        ),
+        metadata=Metadata(
+            links=(
+                Link(
+                    Header("X-Discussion"),
+                    "https://header.example/related",
+                    Scope.ENTRY,
+                    "related",
+                ),
+            )
+        ),
+    )
+    manifest = entry_links_manifest(
+        ("related", r"https://body\.example/related"),
+        ("alternate", r"https://body\.example/alternate"),
+        ("via", r"https://body\.example/via"),
+    )
+    xml = render_feed(config, "INBOX", [entry], updated=SYNC_TIME, manifest=manifest)
+
+    assert entry_link_details(xml) == [
+        ("alternate", "https://body.example/alternate", None),
+        ("related", "https://header.example/related", "X-Discussion"),
+        ("via", "https://body.example/via", None),
     ]
 
 

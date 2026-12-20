@@ -25,7 +25,7 @@ from .atom_render import parse_dated_name, read_latest, render_feed, write_feed
 from .config import Config, ConfigError
 from .engines import build_engine
 from .manifest import FeedManifest
-from .models import Entry, FeedState
+from .models import FEED_LINK_RULES, Entry, FeedState, Metadata
 
 logger = logging.getLogger(__name__)
 
@@ -136,13 +136,13 @@ def _sync_feed(
     ]
 
     kept = list(state.entries) if state else []
-    previous_list_url = state.list_url if state else None
     merged, seen = kept, {entry.id for entry in kept}
     body_pref = (
         manifest.body_pref if manifest.body_pref is not None else config.content
     )
+    link_rules = (*FEED_LINK_RULES, *manifest.entry_link_rules)
     for path in fresh:  # engine order (sorted by path) becomes feed order on ties
-        entry = Entry.from_file(path, folder, body_pref=body_pref)
+        entry = Entry.from_file(path, folder, body_pref=body_pref, link_rules=link_rules)
         if entry.id not in seen:  # append-only: a recorded id keeps its first entry
             merged.append(entry)
             seen.add(entry.id)
@@ -150,11 +150,19 @@ def _sync_feed(
     if state is None and not merged:
         return 0  # a folder with no messages and no prior state gets no feed file
 
-    # Rehydrated entries carry no List-Url; the link recorded in the previous
-    # state file keeps the feed-level link stable on quiet passes.
-    list_url = _newest_list_url(merged) or previous_list_url
+    # Entry-scoped metadata is rehydrated from entry links; feed-scoped links
+    # are recorded only in feed XML, so the previous state supplies the fallback.
+    feed_metadata = Metadata.newest_feed(
+        ((entry.updated, entry.metadata) for entry in merged),
+        state.metadata if state else Metadata(),
+    )
     rendered = render_feed(
-        config, folder, merged, updated=updated, manifest=manifest, list_url=list_url
+        config,
+        folder,
+        merged,
+        updated=updated,
+        manifest=manifest,
+        feed_metadata=feed_metadata,
     )
     # Render-and-compare is the whole rewrite decision: a manifest edit
     # (categories, lower limit, ...) or a manifest deletion must show up with
@@ -179,14 +187,6 @@ def _same_feed(rendered: str, existing: bytes) -> bool:
         return ET.tostring(root, encoding="unicode")
 
     return _norm(rendered.encode("utf-8")) == _norm(existing)
-
-
-def _newest_list_url(entries: list[Entry]) -> str | None:
-    """The newest entry's List-Url; the feed is treated as one list."""
-    for entry in sorted(entries, key=lambda e: e.updated, reverse=True):
-        if entry.list_url:
-            return entry.list_url
-    return None
 
 
 def _utcnow() -> datetime:

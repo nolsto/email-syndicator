@@ -12,10 +12,10 @@ which the CLI reports as a one-line error and exit 2): a silently
 ignored manifest would make feed.toml edits no-op without saying so.
 
 All keys take effect at render time, so they apply to the whole feed
-immediately -- except ``content`` (the body-part preference), which
-takes effect when a message is extracted: entries already recorded in
-the dated state file keep the body they were extracted with until the
-state is rebuilt (delete the feed's dated file to force that).
+immediately -- except ``content`` and ``entry_link_headers``, which take
+effect when a message is extracted: entries already recorded in the dated
+state file keep what they were extracted with until the state is rebuilt
+(delete the feed's dated file to force that).
 """
 
 import base64
@@ -28,7 +28,14 @@ from pathlib import Path
 from typing import Self
 
 from .config import ConfigError
-from .models import MIMEType
+from .models import (
+    ENTRY_LINK_RELS,
+    EntryLinkPattern,
+    Header,
+    LinkRule,
+    MIMEType,
+    Scope,
+)
 
 #: Feed-level manifest file, a sibling of the folder's new/cur leaves.
 MANIFEST_NAME = "feed.toml"
@@ -46,9 +53,9 @@ _KEYS = (
     "content",
     "entry_link_pattern",
     "entry_link_patterns",
+    "entry_link_header",
+    "entry_link_headers",
 )
-
-_ENTRY_LINK_RELS = ("alternate", "related", "self", "enclosure", "via")
 
 
 class ManifestError(ConfigError):
@@ -62,14 +69,6 @@ class FeedLink:
     href: str
     rel: str = "alternate"
     title: str | None = None
-
-
-@dataclass(frozen=True)
-class EntryLinkPattern:
-    """One regex pattern for extracting an entry link of a given relation."""
-
-    rel: str
-    pattern: re.Pattern[str]
 
 
 @dataclass(frozen=True)
@@ -87,6 +86,7 @@ class FeedManifest:
     logo: str | None = None  # data: URI
     body_pref: tuple[MIMEType, ...] | None = None
     entry_link_patterns: tuple[EntryLinkPattern, ...] = ()
+    entry_link_rules: tuple[LinkRule, ...] = ()
 
     @classmethod
     def load(cls, folder_dir: Path | None) -> Self:
@@ -130,6 +130,7 @@ class FeedManifest:
             logo=_validate_data_uri(table.get("logo"), "logo", path),
             body_pref=_validate_content(table.get("content"), path),
             entry_link_patterns=_validate_entry_link_patterns(table, path),
+            entry_link_rules=_validate_entry_link_headers(table, path),
         )
 
     @classmethod
@@ -246,14 +247,14 @@ def _validate_entry_link_patterns(
     if isinstance(mapped, dict):
         if not mapped:
             _fail(path, "'entry_link_patterns' must contain at least one relation")
-        unknown = set(mapped) - set(_ENTRY_LINK_RELS)
+        unknown = set(mapped) - set(ENTRY_LINK_RELS)
         if unknown:
             _fail(
                 path,
                 "unknown entry link relation(s) in 'entry_link_patterns': "
                 f"{', '.join(sorted(unknown))}",
             )
-        for rel in _ENTRY_LINK_RELS:
+        for rel in ENTRY_LINK_RELS:
             if rel not in mapped:
                 continue
             value = mapped[rel]
@@ -291,6 +292,48 @@ def _compile_entry_link_pattern(
         return re.compile(value)
     except re.error as e:
         _fail(path, f"'{key}' is not a valid regex: {e}")
+
+
+def _validate_entry_link_headers(
+    table: dict, path: Path
+) -> tuple[LinkRule, ...]:
+    single = table.get("entry_link_header")
+    mapped = table.get("entry_link_headers")
+    if mapped is not None and not isinstance(mapped, dict):
+        _fail(path, "'entry_link_headers' must map link relations to header names")
+    if isinstance(mapped, dict) and single is not None and "alternate" in mapped:
+        _fail(
+            path,
+            "use either 'entry_link_header' or 'entry_link_headers.alternate', not both",
+        )
+    out: list[LinkRule] = []
+    if single is not None:
+        header = _validate_header_name(single, "entry_link_header", path)
+        out.append(LinkRule(Header(header), Scope.ENTRY, rel="alternate"))
+    if isinstance(mapped, dict):
+        if not mapped:
+            _fail(path, "'entry_link_headers' must contain at least one relation")
+        unknown = set(mapped) - set(ENTRY_LINK_RELS)
+        if unknown:
+            _fail(
+                path,
+                "unknown entry link relation(s) in 'entry_link_headers': "
+                f"{', '.join(sorted(unknown))}",
+            )
+        for rel in ENTRY_LINK_RELS:
+            if rel not in mapped:
+                continue
+            header = _validate_header_name(
+                mapped[rel], f"entry_link_headers.{rel}", path
+            )
+            out.append(LinkRule(Header(header), Scope.ENTRY, rel=rel))
+    return tuple(out)
+
+
+def _validate_header_name(value: object, key: str, path: Path) -> str:
+    if not isinstance(value, str) or not value.strip():
+        _fail(path, f"'{key}' must be a non-empty header name")
+    return value.strip()
 
 
 def _image_data_uri(path: Path) -> str | None:

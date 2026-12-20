@@ -7,7 +7,7 @@ import pytest
 
 from email_syndicator.config import ConfigError
 from email_syndicator.manifest import FeedLink, FeedManifest, ManifestError
-from email_syndicator.models import MIMEType
+from email_syndicator.models import Header, LinkRule, MIMEType, Scope
 
 PNG_BYTES = b"\x89PNG\r\n\x1a\nfake"
 
@@ -280,6 +280,69 @@ def test_entry_link_single_shorthand_and_other_relations_combine(tmp_path: Path)
 def test_bad_entry_link_patterns_fail(
     tmp_path: Path, body: str, match: str
 ) -> None:
+    folder = tmp_path / "Work"
+    write_manifest(folder, body)
+    with pytest.raises(ManifestError, match=match):
+        FeedManifest.load(folder)
+
+
+def test_entry_link_header_shorthand(tmp_path: Path) -> None:
+    folder = tmp_path / "Work"
+    write_manifest(folder, '[feed]\nentry_link_header = " X-Newsletter "\n')
+    assert FeedManifest.load(folder).entry_link_rules == (
+        LinkRule(Header("X-Newsletter"), Scope.ENTRY, "alternate"),
+    )
+
+
+def test_entry_link_headers_compiled_in_relation_order(tmp_path: Path) -> None:
+    folder = tmp_path / "Work"
+    write_manifest(
+        folder,
+        '[feed]\n[feed.entry_link_headers]\n'
+        'via = "X-Via"\nalternate = "X-Newsletter"\nrelated = "X-Discussion"\n',
+    )
+    manifest = FeedManifest.load(folder)
+    assert manifest.entry_link_rules == (
+        LinkRule(Header("X-Newsletter"), Scope.ENTRY, "alternate"),
+        LinkRule(Header("X-Discussion"), Scope.ENTRY, "related"),
+        LinkRule(Header("X-Via"), Scope.ENTRY, "via"),
+    )
+
+
+def test_entry_link_header_shorthand_and_other_relations_combine(tmp_path: Path) -> None:
+    folder = tmp_path / "Work"
+    write_manifest(
+        folder,
+        '[feed]\nentry_link_header = "X-Newsletter"\n'
+        '[feed.entry_link_headers]\nrelated = "X-Discussion"\n',
+    )
+    manifest = FeedManifest.load(folder)
+    assert manifest.entry_link_rules == (
+        LinkRule(Header("X-Newsletter"), Scope.ENTRY, "alternate"),
+        LinkRule(Header("X-Discussion"), Scope.ENTRY, "related"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("body", "match"),
+    [
+        ("[feed]\nentry_link_header = ''\n", "entry_link_header"),
+        ("[feed]\nentry_link_header = 5\n", "entry_link_header"),
+        ("[feed]\nentry_link_headers = 'nope'\n", "entry_link_headers"),
+        ("[feed]\n[feed.entry_link_headers]\n", "entry_link_headers"),
+        ("[feed]\n[feed.entry_link_headers]\nalternate = ''\n", "entry_link_headers.alternate"),
+        ("[feed]\n[feed.entry_link_headers]\nalternate = 5\n", "entry_link_headers.alternate"),
+        ("[feed]\n[feed.entry_link_headers]\nbogus = 'X-Bogus'\n", "bogus"),
+        (
+            (
+                '[feed]\nentry_link_header = "X-One"\n'
+                '[feed.entry_link_headers]\nalternate = "X-Two"\n'
+            ),
+            "not both",
+        ),
+    ],
+)
+def test_bad_entry_link_headers_fail(tmp_path: Path, body: str, match: str) -> None:
     folder = tmp_path / "Work"
     write_manifest(folder, body)
     with pytest.raises(ManifestError, match=match):

@@ -1,4 +1,6 @@
+import html
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 def abs_path(value: str | Path, *, strict: bool = False) -> Path:
@@ -24,4 +26,18 @@ def normalize_folder(folder: str | None) -> str | None:
     if not parts or (len(parts) == 1 and parts[0] in maildir_subdirs):
         return None
     return "/".join(parts)
+
+
+def http_url(value: str) -> str | None:
+    url = html.unescape(value).strip()
+    if not url or any(ch.isspace() for ch in url):
+        return None
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in ("http", "https") or not host:
+        return None
+    return url
 

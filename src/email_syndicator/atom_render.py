@@ -9,32 +9,20 @@ the body, and the message body is written as <content type="text"|"html">.
 """
 
 import hashlib
-import html
 import os
-import re
-from dataclasses import dataclass
 from datetime import UTC, datetime
-from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from django.utils import feedgenerator
 from django.utils.text import slugify
 
 from .config import Config
-from .manifest import EntryLinkPattern, FeedManifest
-from .models import LIST_URL_TITLE, Entry, MIMEType
+from .manifest import FeedLink, FeedManifest
+from .models import Entry, EntryLink, Link, Metadata
 
 # Dated filename format: the sole sync state for a feed (parseable back
 # into the mtime cutoff for the next sync).
 _TIMESTAMP = "%Y%m%dT%H%M%SZ"
-_SINGLE_ENTRY_LINK_RELS = frozenset({"alternate", "self"})
-
-
-@dataclass(frozen=True)
-class EntryLink:
-    rel: str
-    href: str
 
 
 class MailFeed(feedgenerator.Atom1Feed):
@@ -44,17 +32,17 @@ class MailFeed(feedgenerator.Atom1Feed):
         self,
         *args,
         extra_links=(),
+        harvested_links=(),
         icon=None,
         logo=None,
-        list_url=None,
         manifest_alternate=False,
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
         self._extra_links = tuple(extra_links)
+        self._harvested_links = tuple(harvested_links)
         self._icon = icon
         self._logo = logo
-        self._list_url = list_url
         self._manifest_alternate = manifest_alternate
 
     def add_root_elements(self, handler):
@@ -85,23 +73,14 @@ class MailFeed(feedgenerator.Atom1Feed):
             handler.addQuickElement("category", "", {"term": cat})
         if self.feed["feed_copyright"] is not None:
             handler.addQuickElement("rights", self.feed["feed_copyright"])
-        # Atom's feed content model is an xsd:all, so appending the harvested
-        # link and manifest links / icon / logo after Django's defaults stays
+        # Atom's feed content model is an xsd:all, so appending harvested
+        # links, manifest links, and icon / logo after Django's defaults stays
         # schema-valid.
-        if self._list_url is not None:
-            # The title marks this link as the harvested one: later sync passes
-            # read it back from the state file, while manifest links may use
-            # any rel/title without being mistaken for it. A manifest alternate
-            # takes over the alternate relation, so demote this link to related
-            # while keeping it identifiable for state persistence.
+        for link in self._harvested_links:
             handler.addQuickElement(
                 "link",
                 "",
-                {
-                    "rel": "related" if self._manifest_alternate else "alternate",
-                    "href": self._list_url,
-                    "title": LIST_URL_TITLE,
-                },
+                {"rel": link.rel, "href": link.href, "title": link.title},
             )
         for link in self._extra_links:
             attrs = {"rel": link.rel, "href": link.href}
@@ -136,11 +115,17 @@ class MailFeed(feedgenerator.Atom1Feed):
                 handler.addQuickElement("email", item["author_email"])
             handler.endElement("author")
         handler.addQuickElement("id", item["unique_id"])
+        for category in item["categories"]:
+            handler.addQuickElement("category", "", {"term": category})
         for link in item["entry_links"]:
-            handler.addQuickElement("link", "", {"rel": link.rel, "href": link.href})
-        handler.addQuickElement(
-            "content", item["description"], {"type": item["content_type"]}
-        )
+            attrs = {"rel": link.rel, "href": link.href}
+            if link.title is not None:
+                attrs["title"] = link.title
+            handler.addQuickElement("link", "", attrs)
+        content_attrs = {"type": item["content_type"]}
+        if item.get("language") is not None:
+            content_attrs["xml:lang"] = item["language"]
+        handler.addQuickElement("content", item["description"], content_attrs)
 
 
 def slug_for(folder: str) -> str:
@@ -218,18 +203,20 @@ def render_feed(
     limit: int | None = None,
     updated: datetime | None = None,
     manifest: FeedManifest | None = None,
-    list_url: str | None = None,
+    feed_metadata: Metadata | None = None,
 ) -> str:
     """Render one folder's feed: newest entries first, oldest truncated.
 
     Feed-level overrides come from the folder's manifest: entry limit,
     extra <link> elements, <category> elements, and <icon>/<logo>.
-    ``list_url`` is the harvested List-Url link (sync supplies it, falling
-    back to the link recorded in the previous state file).
+    ``feed_metadata`` is harvested feed-level metadata supplied by sync (or
+    read back from the previous state file).
     """
     manifest = manifest or FeedManifest()
+    feed_metadata = feed_metadata or Metadata()
     limit = manifest.limit if limit is None else limit
     limit = config.entry_limit if limit is None else limit
+    manifest_alternate = any(link.rel == "alternate" for link in manifest.links)
     feed = MailFeed(
         title=folder.rsplit("/", 1)[-1],  # Maildir path basename
         link=config.base_url,  # the OPML document is the site root
@@ -239,18 +226,33 @@ def render_feed(
         updated=updated or datetime.now(UTC),
         categories=manifest.categories,
         extra_links=manifest.links,
+        harvested_links=_harvested_feed_links(
+            feed_metadata.links, manifest_alternate=manifest_alternate
+        ),
         icon=manifest.icon,
         logo=manifest.logo,
-        list_url=list_url,
-        manifest_alternate=any(link.rel == "alternate" for link in manifest.links),
+        manifest_alternate=manifest_alternate,
     )
     for entry in sorted(entries, key=lambda e: e.updated, reverse=True)[:limit]:
         feed.add_item(
             title=entry.title,
             link=None,
-            entry_links=_entry_links(entry, manifest.entry_link_patterns),
+            entry_links=EntryLink.for_entry(
+                entry.metadata,
+                entry.body.content_type,
+                entry.body.text,
+                manifest.entry_link_patterns,
+            ),
             description=entry.body.text,
             content_type=entry.body.content_type,
+            categories=tuple(
+                category.term for category in entry.metadata.categories
+            ),
+            language=(
+                entry.metadata.language.tag
+                if entry.metadata.language is not None
+                else None
+            ),
             author_name=entry.author.name if entry.author else None,
             author_email=entry.author.email if entry.author else None,
             pubdate=entry.published,
@@ -260,71 +262,16 @@ def render_feed(
     return feed.writeString("utf-8")
 
 
-class _HrefCollector(HTMLParser):
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        self.hrefs: list[str] = []
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag.lower() != "a":
-            return
-        for name, value in attrs:
-            if name.lower() == "href" and value:
-                self.hrefs.append(value)
-
-
-def _entry_links(
-    entry: Entry, patterns: tuple[EntryLinkPattern, ...]
-) -> tuple[EntryLink, ...]:
-    if not patterns:
-        return ()
-    if entry.body.mime_type == MIMEType.HTML:
-        collector = _HrefCollector()
-        collector.feed(entry.body.text)
-        collector.close()
-        candidates = collector.hrefs
-    else:
-        candidates = [entry.body.text]
-    links: list[EntryLink] = []
-    seen: set[tuple[str, str]] = set()
-    single_seen: set[str] = set()
-    for spec in patterns:
-        if spec.rel in _SINGLE_ENTRY_LINK_RELS and spec.rel in single_seen:
-            continue
-        url = _pattern_url(candidates, spec.pattern)
-        if url is None:
-            continue
-        key = (spec.rel, url)
-        if key in seen:
-            continue
-        seen.add(key)
-        links.append(EntryLink(rel=spec.rel, href=url))
-        if spec.rel in _SINGLE_ENTRY_LINK_RELS:
-            single_seen.add(spec.rel)
-    return tuple(links)
-
-
-def _pattern_url(candidates: list[str], pattern: re.Pattern[str]) -> str | None:
-    for candidate in candidates:
-        for match in pattern.finditer(candidate):
-            url = _http_url(match.group(0))
-            if url is not None:
-                return url
-    return None
-
-
-def _http_url(value: str) -> str | None:
-    url = html.unescape(value).strip()
-    if not url or any(ch.isspace() for ch in url):
-        return None
-    try:
-        parts = urlsplit(url)
-        host = parts.hostname
-    except ValueError:
-        return None
-    if parts.scheme.lower() not in ("http", "https") or not host:
-        return None
-    return url
+def _harvested_feed_links(
+    links: tuple[Link, ...], *, manifest_alternate: bool
+) -> tuple[FeedLink, ...]:
+    out: list[FeedLink] = []
+    for link in links:
+        rel = (
+            "related" if link.rel == "alternate" and manifest_alternate else link.rel
+        )
+        out.append(FeedLink(href=link.href, rel=rel, title=link.source.name))
+    return tuple(out)
 
 
 def write_feed(

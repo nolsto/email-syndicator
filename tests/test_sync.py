@@ -9,6 +9,7 @@ import base64
 import os
 import shutil
 import subprocess
+import xml.etree.ElementTree as ET
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -378,8 +379,13 @@ def test_html_body_survives_rehydration_and_rerender(
     assert content_type_of(second, "id-p")[0] == "text"
 
 
-def list_message(msg_id: str, url: str | None) -> bytes:
-    """A message with (or without) a List-Url header."""
+def list_message(
+    msg_id: str,
+    url: str | None,
+    *,
+    extra_headers: dict[str, str] | None = None,
+) -> bytes:
+    """A message with (or without) list headers."""
     headers = [
         f"Message-ID: <{msg_id}>",
         "From: Alice Example <alice@example.com>",
@@ -389,7 +395,58 @@ def list_message(msg_id: str, url: str | None) -> bytes:
     ]
     if url is not None:
         headers.append(f"List-Url: <{url}>")
+    if extra_headers:
+        headers.extend(f"{name}: {value}" for name, value in extra_headers.items())
     return ("\r\n".join(headers) + "\r\n\r\nbody\r\n").encode()
+
+
+def header_message(
+    msg_id: str,
+    headers: list[tuple[str, str]] | None = None,
+    *,
+    body: str = "plain body line one",
+) -> bytes:
+    lines = [
+        f"Message-ID: <{msg_id}>",
+        "From: Alice Example <alice@example.com>",
+        "To: bob@example.org",
+        "Date: Mon, 13 Jan 2025 12:00:00 +0000",
+        "Subject: header mail",
+        *(f"{name}: <{value}>" for name, value in headers or ()),
+    ]
+    return ("\r\n".join(lines) + f"\r\n\r\n{body}\r\n").encode()
+
+
+def entry_links_by_id(xml: str) -> dict[str, list[tuple[str, str, str | None]]]:
+    ns = "{http://www.w3.org/2005/Atom}"
+    root = ET.fromstring(xml)
+    out: dict[str, list[tuple[str, str, str | None]]] = {}
+    for entry in root.findall(f"{ns}entry"):
+        entry_id = entry.findtext(f"{ns}id")
+        assert entry_id is not None
+        out[entry_id] = [
+            (link.attrib["rel"], link.attrib["href"], link.attrib.get("title"))
+            for link in entry.findall(f"{ns}link")
+        ]
+    return out
+
+
+def feed_links_by_title(xml: str) -> dict[str, list[tuple[str, str]]]:
+    parsed = feedparser.parse(xml)
+    assert not parsed.bozo
+    out: dict[str, list[tuple[str, str]]] = {}
+    for link in parsed.feed.get("links", []):
+        title = link.get("title")
+        if title in {
+            "List-Url",
+            "List-Archive",
+            "List-Help",
+            "List-Post",
+            "List-Subscribe",
+            "List-Owner",
+        }:
+            out.setdefault(title, []).append((link["rel"], link["href"]))
+    return out
 
 
 def list_url_links(xml: str) -> list[str]:
@@ -521,6 +578,117 @@ def test_newer_message_without_list_url_keeps_the_recorded_link(
     assert list_url_links(feed_text(tmp_path, "inbox")) == [
         "https://lists.example.com/one"
     ]
+
+
+def test_rfc_2369_list_headers_are_harvested_into_feed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    root = tmp_path / "Mail"
+    root.mkdir()
+    config = make_config(tmp_path, root)
+    deliver(
+        root,
+        "l1.eml",
+        list_message(
+            "list-1",
+            "https://lists.example.com/url",
+            extra_headers={
+                "List-Archive": "<https://lists.example.com/archive>",
+                "List-Help": "<https://lists.example.com/help>",
+                "List-Post": "NO",
+                "List-Subscribe": "<https://lists.example.com/subscribe>",
+                "List-Owner": "<https://lists.example.com/owner>",
+            },
+        ),
+        T0 - timedelta(hours=1),
+    )
+    pin_clock(monkeypatch, T0)
+    assert sync_module.run_sync(config) == 1
+
+    assert feed_links_by_title(feed_text(tmp_path, "inbox")) == {
+        "List-Url": [("alternate", "https://lists.example.com/url")],
+        "List-Archive": [("related", "https://lists.example.com/archive")],
+        "List-Help": [("related", "https://lists.example.com/help")],
+        "List-Subscribe": [("related", "https://lists.example.com/subscribe")],
+        "List-Owner": [("related", "https://lists.example.com/owner")],
+    }
+
+
+def test_list_header_multiple_values_keep_http_urls_and_drop_other_schemes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    root = tmp_path / "Mail"
+    root.mkdir()
+    config = make_config(tmp_path, root)
+    deliver(
+        root,
+        "l1.eml",
+        list_message(
+            "list-1",
+            None,
+            extra_headers={
+                "List-Archive": (
+                    "<mailto:archive@lists.example.com>, "
+                    "<https://lists.example.com/two>, "
+                    "<http://lists.example.com/one>"
+                ),
+            },
+        ),
+        T0 - timedelta(hours=1),
+    )
+    pin_clock(monkeypatch, T0)
+    assert sync_module.run_sync(config) == 1
+
+    assert feed_links_by_title(feed_text(tmp_path, "inbox")) == {
+        "List-Archive": [
+            ("related", "https://lists.example.com/two"),
+            ("related", "http://lists.example.com/one"),
+        ],
+    }
+
+
+def test_newer_message_updates_only_the_list_headers_it_supplies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    root = tmp_path / "Mail"
+    root.mkdir()
+    config = make_config(tmp_path, root)
+    deliver(
+        root,
+        "l1.eml",
+        list_message(
+            "list-1",
+            "https://lists.example.com/old-url",
+            extra_headers={
+                "List-Archive": "<https://lists.example.com/old-archive>",
+                "List-Help": "<https://lists.example.com/old-help>",
+            },
+        ),
+        T0 - timedelta(hours=1),
+    )
+    pin_clock(monkeypatch, T0)
+    assert sync_module.run_sync(config) == 1
+
+    deliver(
+        root,
+        "l2.eml",
+        list_message(
+            "list-2",
+            None,
+            extra_headers={
+                "List-Archive": "<https://lists.example.com/new-archive>",
+            },
+        ),
+        T0 + timedelta(hours=1),
+    )
+    pin_clock(monkeypatch, T0 + timedelta(hours=2))
+    assert sync_module.run_sync(config) == 1
+
+    assert feed_links_by_title(feed_text(tmp_path, "inbox")) == {
+        "List-Url": [("alternate", "https://lists.example.com/old-url")],
+        "List-Archive": [("related", "https://lists.example.com/new-archive")],
+        "List-Help": [("related", "https://lists.example.com/old-help")],
+    }
 
 
 def test_ignore_patterns_are_applied_end_to_end(
@@ -692,6 +860,176 @@ def test_entry_link_pattern_applies_without_new_mail(
     parsed = feedparser.parse(feed_text(tmp_path, "inbox"))
     by_id = {entry.id: entry for entry in parsed.entries}
     assert by_id["id-url"].link != "https://example.com/newsletter/1"
+
+
+def test_entry_header_link_is_extracted_persisted_and_manifest_scoped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    root = make_mailbox(tmp_path)
+    manifest = root / "INBOX" / "feed.toml"
+    manifest.write_text('[feed]\nentry_link_header = "X-Newsletter"\n')
+    config = make_config(tmp_path, root)
+    deliver(
+        root,
+        "hdr1.eml",
+        header_message("hdr-1", [("X-Newsletter", "https://example.com/n1")]),
+        T0 - timedelta(hours=1),
+    )
+    pin_clock(monkeypatch, T0)
+    assert sync_module.run_sync(config) == 3
+    assert entry_links_by_id(feed_text(tmp_path, "inbox"))["hdr-1"] == [
+        ("alternate", "https://example.com/n1", "X-Newsletter")
+    ]
+
+    pin_clock(monkeypatch, T0 + timedelta(hours=1))
+    assert sync_module.run_sync(config) == 0
+
+    manifest.unlink()
+    deliver(root, "hdr2.eml", header_message("hdr-2"), T0 + timedelta(hours=1))
+    pin_clock(monkeypatch, T0 + timedelta(hours=2))
+    assert sync_module.run_sync(config) == 1
+    links = entry_links_by_id(feed_text(tmp_path, "inbox"))
+    assert links["hdr-1"] == [
+        ("alternate", "https://example.com/n1", "X-Newsletter")
+    ]
+    assert links["hdr-2"] == []
+
+    manifest.write_text('[feed]\nentry_link_header = "X-Other"\n')
+    deliver(
+        root,
+        "hdr3.eml",
+        header_message("hdr-3", [("X-Other", "https://example.com/other")]),
+        T0 + timedelta(hours=3),
+    )
+    pin_clock(monkeypatch, T0 + timedelta(hours=4))
+    assert sync_module.run_sync(config) == 1
+    links = entry_links_by_id(feed_text(tmp_path, "inbox"))
+    assert links["hdr-1"] == [
+        ("alternate", "https://example.com/n1", "X-Newsletter")
+    ]
+    assert links["hdr-2"] == []
+    assert links["hdr-3"] == [
+        ("alternate", "https://example.com/other", "X-Other")
+    ]
+
+
+def test_entry_header_links_fall_back_to_body_patterns_per_relation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    root = make_mailbox(tmp_path)
+    (root / "INBOX" / "feed.toml").write_text(
+        "[feed]\n"
+        "[feed.entry_link_headers]\n"
+        'alternate = "X-Newsletter"\n'
+        'related = "X-Discussion"\n'
+        "[feed.entry_link_patterns]\n"
+        "alternate = 'https://body\\.example/alt'\n"
+        "related = 'https://body\\.example/related'\n"
+        "via = 'https://body\\.example/via'\n"
+    )
+    raw = header_message(
+        "hdr-fallback",
+        [
+            ("X-Newsletter", "https://header.example/alt"),
+            ("X-Discussion", "https://header.example/related"),
+        ],
+        body=(
+            "https://body.example/alt "
+            "https://body.example/related "
+            "https://body.example/via"
+        ),
+    )
+    deliver(root, "fallback.eml", raw, T0 - timedelta(hours=1))
+    config = make_config(tmp_path, root)
+    pin_clock(monkeypatch, T0)
+    assert sync_module.run_sync(config) == 3
+
+    assert entry_links_by_id(feed_text(tmp_path, "inbox"))["hdr-fallback"] == [
+        ("alternate", "https://header.example/alt", "X-Newsletter"),
+        ("related", "https://header.example/related", "X-Discussion"),
+        ("via", "https://body.example/via", None),
+    ]
+
+
+def test_keywords_and_content_language_are_extracted_and_rehydrated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    root = make_mailbox(tmp_path)
+    config = make_config(tmp_path, root)
+    raw = (
+        b"Message-ID: <meta-1@example.com>\r\n"
+        b"From: Alice Example <alice@example.com>\r\n"
+        b"To: bob@example.org\r\n"
+        b"Date: Mon, 13 Jan 2025 12:00:00 +0000\r\n"
+        b"Subject: metadata mail\r\n"
+        b'Keywords: alpha, "beta, gamma"\r\n'
+        b"Content-Language: *, fr-CA, en\r\n"
+        b"\r\n"
+        b"plain body\r\n"
+    )
+    deliver(root, "meta1.eml", raw, T0 - timedelta(hours=1))
+    pin_clock(monkeypatch, T0)
+    assert sync_module.run_sync(config) == 3
+
+    parsed = feedparser.parse(feed_text(tmp_path, "inbox"))
+    entry = next(e for e in parsed.entries if e.id == "meta-1@example.com")
+    assert [tag["term"] for tag in entry.get("tags", [])] == [
+        "alpha",
+        "beta, gamma",
+    ]
+    assert entry.content[0].language == "fr-CA"
+
+    # A later sync re-renders from parsed state; metadata must survive.
+    deliver(root, "meta2.eml", message_bytes("meta-2"), T0 + timedelta(hours=1))
+    pin_clock(monkeypatch, T0 + timedelta(hours=2))
+    assert sync_module.run_sync(config) == 1
+
+    parsed = feedparser.parse(feed_text(tmp_path, "inbox"))
+    by_id = {e.id: e for e in parsed.entries}
+    preserved = by_id["meta-1@example.com"]
+    assert [tag["term"] for tag in preserved.get("tags", [])] == [
+        "alpha",
+        "beta, gamma",
+    ]
+    assert preserved.content[0].language == "fr-CA"
+    assert by_id["meta-2"].get("tags", []) == []
+    assert by_id["meta-2"].content[0].get("language") is None
+
+
+def test_html_lang_is_preferred_over_content_language_header(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    root = make_mailbox(tmp_path)
+    config = make_config(
+        tmp_path, root, content=(MIMEType.HTML, MIMEType.TEXT)
+    )
+    multipart = (
+        b"MIME-Version: 1.0\r\n"
+        b"Content-Type: multipart/alternative; boundary=bb\r\n"
+        b"Message-ID: <lang-html@example.com>\r\n"
+        b"From: Alice Example <alice@example.com>\r\n"
+        b"Date: Mon, 13 Jan 2025 12:00:00 +0000\r\n"
+        b"Subject: html language\r\n"
+        b"Content-Language: fr\r\n"
+        b"\r\n"
+        b"--bb\r\n"
+        b"Content-Type: text/plain\r\n"
+        b"\r\n"
+        b"plain body\r\n"
+        b"--bb\r\n"
+        b"Content-Type: text/html\r\n"
+        b"\r\n"
+        b'<html lang="en-US"><body>rich body</body></html>\r\n'
+        b"--bb--\r\n"
+    )
+    deliver(root, "lang-html.eml", multipart, T0 - timedelta(hours=1))
+    pin_clock(monkeypatch, T0)
+    assert sync_module.run_sync(config) == 3
+
+    parsed = feedparser.parse(feed_text(tmp_path, "inbox"))
+    entry = next(e for e in parsed.entries if e.id == "lang-html@example.com")
+    assert entry.content[0].type == "text/html"
+    assert entry.content[0].language == "en-US"
 
 
 def test_manifest_removal_reverts_the_feed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
